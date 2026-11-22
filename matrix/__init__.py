@@ -310,6 +310,8 @@ class Matrix(TablePluginMixin, Plugin):
     QUERY_ARG_CHOICES = {
         "instance": [],
         "room": [],
+        "kind": ["dm", "group"],
+        "visibility": ["private", "public"],
     }
     INLINE_QUERY_FIELD_CHOICES = QUERY_ARG_CHOICES
 
@@ -349,7 +351,39 @@ class Matrix(TablePluginMixin, Plugin):
         return {
             "instance": list(self.configured_instances() or []),
             "room": self.room_choice_names(),
+            "kind": ["dm", "group"],
+            "visibility": ["private", "public"],
         }
+
+    @staticmethod
+    def _normalize_kind(value: Any) -> str:
+        text = str(value or "").strip().lower()
+        if text in {"dm", "direct", "pm"}:
+            return "dm"
+        if text in {"group", "room", "channel"}:
+            return "group"
+        return ""
+
+    @staticmethod
+    def _normalize_visibility(value: Any) -> str:
+        text = str(value or "").strip().lower()
+        if text in {"public", "pub"}:
+            return "public"
+        if text in {"private", "priv", "invite"}:
+            return "private"
+        return ""
+
+    @classmethod
+    def _kind_label(cls, room: Dict[str, Any]) -> str:
+        kind = cls._normalize_kind(room.get("kind"))
+        if not kind and room.get("direct") is True:
+            kind = "dm"
+        return "DM" if kind == "dm" else "Group"
+
+    @classmethod
+    def _visibility_label(cls, room: Dict[str, Any]) -> str:
+        visibility = cls._normalize_visibility(room.get("visibility"))
+        return "Public" if visibility == "public" else "Private"
 
     @staticmethod
     def _normalize_cached_rooms(raw: Any) -> List[Dict[str, str]]:
@@ -358,20 +392,26 @@ class Matrix(TablePluginMixin, Plugin):
             return rows
         seen: set[str] = set()
         for entry in raw:
-            room_id = ""
-            name = ""
-            if isinstance(entry, dict):
-                room_id = str(entry.get("room_id") or entry.get("id") or "").strip()
-                name = str(entry.get("name") or "").strip()
-            else:
+            if not isinstance(entry, dict):
                 continue
-            if not room_id or not name:
+            room_id = str(entry.get("room_id") or entry.get("id") or "").strip()
+            name = str(entry.get("name") or "").strip() or room_id
+            if not room_id:
                 continue
             key = room_id.casefold()
             if key in seen:
                 continue
             seen.add(key)
-            rows.append({"room_id": room_id, "name": name})
+            kind = Matrix._normalize_kind(entry.get("kind"))
+            if not kind:
+                kind = "dm" if entry.get("direct") is True else "group"
+            visibility = Matrix._normalize_visibility(entry.get("visibility")) or "private"
+            rows.append({
+                "room_id": room_id,
+                "name": name,
+                "kind": kind,
+                "visibility": visibility,
+            })
         return rows
 
     def cached_named_rooms(self, instance_name: Optional[str] = None) -> List[Dict[str, str]]:
@@ -457,6 +497,7 @@ class Matrix(TablePluginMixin, Plugin):
                     target = {}
                     matrix[key] = target
             target["cached_rooms"] = payload
+            target["cached_rooms_at"] = int(time.time())
             save_config(current)
             live_root = (self.config or {}).get("plugin")
             if isinstance(live_root, dict):
@@ -464,21 +505,36 @@ class Matrix(TablePluginMixin, Plugin):
                 if isinstance(live_matrix, dict):
                     if set(instances.keys()) == {"default"}:
                         live_matrix["cached_rooms"] = payload
+                        live_matrix["cached_rooms_at"] = int(time.time())
                     else:
                         live_block = live_matrix.get(key)
                         if isinstance(live_block, dict):
                             live_block["cached_rooms"] = payload
+                            live_block["cached_rooms_at"] = int(time.time())
                         else:
-                            live_matrix[key] = {"cached_rooms": payload}
+                            live_matrix[key] = {
+                                "cached_rooms": payload,
+                                "cached_rooms_at": int(time.time()),
+                            }
             return True
         except Exception:
             return False
 
+    def _merge_cached_rooms(
+        self,
+        rooms: List[Dict[str, Any]],
+        instance_name: Optional[str] = None,
+    ) -> bool:
+        merged: Dict[str, Dict[str, str]] = {}
+        for row in self.cached_named_rooms(instance_name):
+            merged[row["room_id"].casefold()] = row
+        for row in self._normalize_cached_rooms(rooms):
+            merged[row["room_id"].casefold()] = row
+        return self.persist_cached_rooms(list(merged.values()), instance_name=instance_name)
+
     def refresh_room_cache(self, instance_name: Optional[str] = None) -> List[Dict[str, str]]:
         rooms = self.list_rooms(instance_name=instance_name)
-        named = self._normalize_cached_rooms(rooms)
-        self.persist_cached_rooms(named, instance_name=instance_name)
-        return named
+        return self._normalize_cached_rooms(rooms)
 
     @staticmethod
     def _instance_has_credentials(cfg: Dict[str, Any]) -> bool:
@@ -539,59 +595,103 @@ class Matrix(TablePluginMixin, Plugin):
         **kwargs: Any,
     ) -> List[SearchResult]:
         """Search/list joined Matrix rooms.
-        
+
         If query is empty or "*", returns all joined rooms.
         Otherwise, filters rooms by name/ID matching the query.
+        kind:dm|group and visibility:private|public narrow the cache pull.
         """
-        try:
-            rooms = self.list_rooms()
-        except Exception as exc:
-            log(f"[matrix] Failed to list rooms: {exc}", file=sys.stderr)
+        filt = filters if isinstance(filters, dict) else {}
+        instance_name = str(filt.get("instance") or "").strip()
+        kind_filter = self._normalize_kind(filt.get("kind"))
+        visibility_filter = self._normalize_visibility(
+            filt.get("visibility") or filt.get("access")
+        )
+        room_filter = str(filt.get("room") or "").strip().lower()
+        if instance_name:
+            targets: List[Optional[str]] = [instance_name]
+        else:
+            targets = [
+                name
+                for name, cfg in self.plugin_instance_configs().items()
+                if self._instance_has_credentials(cfg)
+            ] or [None]
+
+        rooms: List[Dict[str, Any]] = []
+        errors: List[str] = []
+        seen_ids: set[str] = set()
+        for target in targets:
+            try:
+                listed = self.list_rooms(instance_name=target)
+            except Exception as exc:
+                errors.append(str(exc))
+                continue
+            for room in listed:
+                room_id = str(room.get("room_id") or "").strip()
+                key = room_id.casefold()
+                if not room_id or key in seen_ids:
+                    continue
+                seen_ids.add(key)
+                rooms.append(room)
+        if not rooms and errors:
+            log(f"[matrix] Failed to list rooms: {errors[0]}", file=sys.stderr)
             return []
-        
+
         q = (query or "").strip().lower()
         needle = "" if q in {"*", "all", "list"} else q
-        
+
         results: List[SearchResult] = []
         for room in rooms:
             if len(results) >= limit:
                 break
-            
-            room_id = room.get("room_id") or ""
-            room_name = room.get("name") or ""
-            
-            # Filter by query if provided
-            if needle:
-                match_text = f"{room_name} {room_id}".lower()
-                if needle not in match_text:
-                    continue
-            
+
+            room_id = str(room.get("room_id") or "").strip()
+            room_name = str(room.get("name") or "").strip()
             if not room_id:
                 continue
-            
+            kind = self._normalize_kind(room.get("kind")) or (
+                "dm" if room.get("direct") else "group"
+            )
+            visibility = self._normalize_visibility(room.get("visibility")) or "private"
+            if kind_filter and kind != kind_filter:
+                continue
+            if visibility_filter and visibility != visibility_filter:
+                continue
+            if room_filter and room_filter not in f"{room_name} {room_id}".lower():
+                continue
+            if needle:
+                match_text = f"{room_name} {room_id} {kind} {visibility}".lower()
+                if needle not in match_text:
+                    continue
+
             display_name = room_name or room_id
+            kind_label = "DM" if kind == "dm" else "Group"
+            visibility_label = "Public" if visibility == "public" else "Private"
             results.append(
                 SearchResult(
                     table="matrix",
                     title=display_name,
                     path=f"matrix:room:{room_id}",
-                    detail=room_id if room_name else "",
-                    annotations=["room"],
+                    detail=f"{kind_label} · {visibility_label}",
+                    annotations=[kind, visibility],
                     media_kind="folder",
                     columns=[
                         ("Room", display_name),
+                        ("Kind", kind_label),
+                        ("Visibility", visibility_label),
                         ("ID", room_id),
                     ],
                     full_metadata={
                         "room_id": room_id,
                         "room_name": room_name,
+                        "kind": kind,
+                        "visibility": visibility,
+                        "direct": kind == "dm",
                         "plugin": "matrix",
-                        # Selection metadata for table system and @N expansion
                         "_selection_args": ["-room-id", room_id],
                     },
                 )
             )
-        
+
         return results
 
 
@@ -667,29 +767,154 @@ class Matrix(TablePluginMixin, Plugin):
 
                 joined = [rid for rid in joined if _is_allowed(rid)]
 
+        user_id = self._matrix_user_id(base, headers)
+        direct_rooms = self._direct_room_partners(base, headers, user_id)
         out: List[Dict[str, Any]] = []
         for room_id in joined:
-            name = ""
-            # Best-effort room name lookup (safe to fail).
-            try:
-                encoded = quote(room_id, safe="")
-                name_resp = get_page_session().get(
-                    f"{base}/_matrix/client/v3/rooms/{encoded}/state/m.room.name",
-                    headers=headers,
-                    timeout=5,
-                )
-                if name_resp.status_code == 200:
-                    payload = name_resp.json() or {}
-                    maybe = payload.get("name")
-                    if isinstance(maybe, str):
-                        name = maybe
-            except Exception:
-                pass
+            explicit_name = self._state_room_name(base, headers, room_id)
+            partners = list(direct_rooms.get(room_id) or [])
+            is_direct = bool(partners)
+            if not explicit_name and not partners:
+                partners = self._other_member_names(base, headers, room_id, user_id)
+                is_direct = len(partners) == 1
+            name = explicit_name or ", ".join(partner for partner in partners if partner)
+            join_rule = self._join_rule(base, headers, room_id)
             out.append({
                 "room_id": room_id,
-                "name": name
+                "name": name,
+                "direct": is_direct,
+                "kind": "dm" if is_direct else "group",
+                "visibility": "public" if join_rule == "public" else "private",
             })
+        try:
+            if room_ids:
+                self._merge_cached_rooms(out, instance_name)
+            else:
+                self.persist_cached_rooms(out, instance_name)
+        except Exception:
+            pass
         return out
+
+    def _matrix_user_id(self, base: str, headers: Dict[str, str]) -> str:
+        try:
+            resp = get_page_session().get(
+                f"{base}/_matrix/client/v3/account/whoami",
+                headers=headers,
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                user_id = (resp.json() or {}).get("user_id")
+                if isinstance(user_id, str):
+                    return user_id.strip()
+        except Exception:
+            pass
+        return ""
+
+    def _direct_room_partners(self, base: str, headers: Dict[str, str], user_id: str) -> Dict[str, List[str]]:
+        if not user_id:
+            return {}
+        try:
+            encoded = quote(user_id, safe="")
+            resp = get_page_session().get(
+                f"{base}/_matrix/client/v3/user/{encoded}/account_data/m.direct",
+                headers=headers,
+                timeout=10,
+            )
+            if resp.status_code != 200:
+                return {}
+            data = resp.json() or {}
+        except Exception:
+            return {}
+        rooms: Dict[str, List[str]] = {}
+        if not isinstance(data, dict):
+            return rooms
+        for partner_id, room_ids in data.items():
+            if not isinstance(room_ids, list):
+                continue
+            label = self._profile_display_name(base, headers, str(partner_id)) or str(partner_id)
+            for room_id in room_ids:
+                if isinstance(room_id, str) and room_id.strip():
+                    rooms.setdefault(room_id.strip(), []).append(label)
+        return rooms
+
+    def _profile_display_name(self, base: str, headers: Dict[str, str], user_id: str) -> str:
+        if not user_id:
+            return ""
+        try:
+            encoded = quote(user_id, safe="")
+            resp = get_page_session().get(
+                f"{base}/_matrix/client/v3/profile/{encoded}/displayname",
+                headers=headers,
+                timeout=5,
+            )
+            if resp.status_code != 200:
+                return ""
+            name = (resp.json() or {}).get("displayname")
+            return name.strip() if isinstance(name, str) else ""
+        except Exception:
+            return ""
+
+    def _join_rule(self, base: str, headers: Dict[str, str], room_id: str) -> str:
+        try:
+            encoded = quote(room_id, safe="")
+            resp = get_page_session().get(
+                f"{base}/_matrix/client/v3/rooms/{encoded}/state/m.room.join_rules",
+                headers=headers,
+                timeout=5,
+            )
+            if resp.status_code != 200:
+                return ""
+            rule = (resp.json() or {}).get("join_rule")
+            return rule.strip().lower() if isinstance(rule, str) else ""
+        except Exception:
+            return ""
+
+    def _state_room_name(self, base: str, headers: Dict[str, str], room_id: str) -> str:
+        try:
+            encoded = quote(room_id, safe="")
+            name_resp = get_page_session().get(
+                f"{base}/_matrix/client/v3/rooms/{encoded}/state/m.room.name",
+                headers=headers,
+                timeout=5,
+            )
+            if name_resp.status_code == 200:
+                maybe = (name_resp.json() or {}).get("name")
+                if isinstance(maybe, str):
+                    return maybe.strip()
+        except Exception:
+            pass
+        return ""
+
+    def _other_member_names(
+        self,
+        base: str,
+        headers: Dict[str, str],
+        room_id: str,
+        self_id: str,
+    ) -> List[str]:
+        try:
+            encoded = quote(room_id, safe="")
+            resp = get_page_session().get(
+                f"{base}/_matrix/client/v3/rooms/{encoded}/joined_members",
+                headers=headers,
+                timeout=5,
+            )
+            if resp.status_code != 200:
+                return []
+            joined = (resp.json() or {}).get("joined") or {}
+        except Exception:
+            return []
+        names: List[str] = []
+        if not isinstance(joined, dict):
+            return names
+        for user_id, info in joined.items():
+            if self_id and str(user_id) == self_id:
+                continue
+            display = ""
+            if isinstance(info, dict):
+                display = str(info.get("display_name") or "").strip()
+            names.append(display or str(user_id))
+        return names
 
     def upload_to_room(self, file_path: str, room_id: str, **kwargs: Any) -> str:
         """Upload a file and send it to a specific room."""
@@ -885,7 +1110,7 @@ class Matrix(TablePluginMixin, Plugin):
         if not room_id:
             raise Exception(
                 'Matrix room missing. Use -query "instance:NAME,room:Room" '
-                "after .matrix -refresh-rooms, or set a default room."
+                "after .matrix -refresh, or set a default room."
             )
         return self.upload_to_room(
             file_path,

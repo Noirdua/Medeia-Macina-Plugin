@@ -4,7 +4,7 @@ from typing import Any, Dict, Optional, Sequence
 from urllib.parse import unquote, urlparse
 
 from SYS.cmdlet_spec import Cmdlet, CmdletArg
-from cmdlet._shared import should_show_help
+
 from plugins.alldebrid.api import convert_link_with_debrid
 
 CMDLET = Cmdlet(
@@ -58,8 +58,6 @@ def _filename_from_url(url: str) -> str:
 
 
 def _run(result: Any, args: Sequence[str], config: Dict[str, Any]) -> int:
-    if should_show_help(args):
-        return 0
     from SYS.logger import log
     from SYS.config import get_debrid_api_key
     from cmdlet._shared import display_and_persist_items

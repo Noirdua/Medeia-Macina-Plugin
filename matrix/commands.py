@@ -853,10 +853,6 @@ def _show_default_room_picker(config: Dict[str, Any], *, provider: Optional[Any]
 
     try:
         rooms = provider.list_rooms()
-        try:
-            provider.persist_cached_rooms(rooms)
-        except Exception:
-            pass
     except Exception as exc:
         log(f"Failed to list Matrix rooms: {exc}", file=sys.stderr)
         return 1
@@ -886,6 +882,8 @@ def _show_default_room_picker(config: Dict[str, Any], *, provider: Optional[Any]
 
         row = table.add_row()
         row.add_column("Name", name)
+        row.add_column("Kind", provider._kind_label(room if isinstance(room, dict) else {}))
+        row.add_column("Visibility", provider._visibility_label(room if isinstance(room, dict) else {}))
         row.add_column("Room", room_id)
         row.add_column("Default", "✓" if room_id and room_id in default_ids else "")
 
@@ -984,10 +982,6 @@ def _show_rooms_table(config: Dict[str, Any]) -> int:
                 configured_ids = ids
 
         rooms = provider.list_rooms(room_ids=configured_ids)
-        try:
-            provider.persist_cached_rooms(rooms)
-        except Exception:
-            pass
     except Exception as exc:
         log(f"Failed to list Matrix rooms: {exc}", file=sys.stderr)
         return 1
@@ -1027,6 +1021,8 @@ def _show_rooms_table(config: Dict[str, Any]) -> int:
                       ).strip() if isinstance(room,
                                               dict) else ""
         row.add_column("Name", name)
+        row.add_column("Kind", provider._kind_label(room if isinstance(room, dict) else {}))
+        row.add_column("Visibility", provider._visibility_label(room if isinstance(room, dict) else {}))
         row.add_column("Room", room_id)
 
     # Make selection results clearer
@@ -1063,7 +1059,7 @@ def _refresh_rooms(config: Dict[str, Any], args: Sequence[str]) -> int:
         log(f"Failed to refresh Matrix rooms: {exc}", file=sys.stderr)
         return 1
     if not named:
-        log("No named Matrix rooms found (blank names are skipped for autocomplete).", file=sys.stderr)
+        log("No joined Matrix rooms found.", file=sys.stderr)
         return 0
     table = Table("Matrix rooms (cached)")
     table.set_table("matrix")
@@ -1073,16 +1069,20 @@ def _refresh_rooms(config: Dict[str, Any], args: Sequence[str]) -> int:
         room_id = str(room.get("room_id") or "").strip()
         row = table.add_row()
         row.add_column("Name", name)
+        row.add_column("Kind", provider._kind_label(room))
+        row.add_column("Visibility", provider._visibility_label(room))
         row.add_column("Room", room_id)
         items.append({
             "room_id": room_id,
             "name": name,
+            "kind": room.get("kind"),
+            "visibility": room.get("visibility"),
             "title": name or room_id,
             "plugin": "matrix",
         })
     ctx.set_last_result_table_overlay(table, items)
     ctx.set_current_stage_table(table)
-    log(f"Cached {len(named)} named Matrix room(s). Autocomplete uses these until the next refresh.")
+    log(f"Cached {len(named)} Matrix room(s). Query autocomplete uses this cache until .matrix -refresh.")
     return 0
 
 
@@ -1100,6 +1100,8 @@ def _run(result: Any, args: Sequence[str], config: Dict[str, Any]) -> int:
         _has_flag(args, "-refresh-rooms")
         or _has_flag(args, "--refresh-rooms")
         or _has_flag(args, "-update-rooms")
+        or _has_flag(args, "-refresh")
+        or _has_flag(args, "--refresh")
     ):
         return _refresh_rooms(config, args)
 
@@ -1291,7 +1293,7 @@ CMDLET = Cmdlet(
     alias=["matrix",
            "rooms"],
     summary="Send selected items to a Matrix room or manage settings",
-    usage='@N | .matrix  |  .matrix -refresh-rooms  |  @N | .matrix -query "instance:NAME,room:Room"',
+    usage='@N | .matrix  |  .matrix -refresh  |  @N | .matrix -query "room:Room,kind:dm,visibility:private"',
     arg=[
         SharedArgs.INSTANCE,
         SharedArgs.QUERY,
@@ -1303,12 +1305,30 @@ CMDLET = Cmdlet(
             query_only=True,
             description="Cached room display name (use -query room:NAME)",
         ),
+        QueryArg(
+            "kind",
+            key="kind",
+            type="string",
+            required=False,
+            query_only=True,
+            description="Room kind: dm or group",
+            choices=["dm", "group"],
+        ),
+        QueryArg(
+            "visibility",
+            key="visibility",
+            type="string",
+            required=False,
+            query_only=True,
+            description="Room visibility: private or public",
+            choices=["private", "public"],
+        ),
         CmdletArg(
             name="refresh-rooms",
             type="flag",
-            description="Fetch joined rooms and cache named rooms for autocomplete",
+            description="Reload joined rooms and cache kind plus visibility for autocomplete",
             required=False,
-            alias="update-rooms",
+            alias="refresh",
         ),
         CmdletArg(
             name="send",
@@ -1367,8 +1387,8 @@ CMDLET = Cmdlet(
     ],
     examples=[
         ".matrix",
-        ".matrix -refresh-rooms",
-        '@1 | .matrix -query "room:General"',
+        ".matrix -refresh",
+        '@1 | .matrix -query "room:General,kind:group,visibility:private"',
     ],
     exec=_run,
 )

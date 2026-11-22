@@ -30,7 +30,6 @@ CmdletArg = sh.CmdletArg
 SharedArgs = sh.SharedArgs
 create_pipe_object_result = sh.create_pipe_object_result
 normalize_result_input = sh.normalize_result_input
-should_show_help = sh.should_show_help
 get_field = sh.get_field
 parse_cmdlet_args = sh.parse_cmdlet_args
 from SYS import pipeline as pipeline_context
@@ -1850,10 +1849,6 @@ def _capture_screenshot(
 
 def _run(result: Any, args: Sequence[str], config: Dict[str, Any]) -> int:
     """Take screenshots of URL inputs from args or pipeline items."""
-    if should_show_help(args):
-        log(f"Cmdlet: {CMDLET.name}\nSummary: {CMDLET.summary}\nUsage: {CMDLET.usage}")
-        return 0
-
     progress = PipelineProgress(pipeline_context)
 
     parsed = parse_cmdlet_args(args, CMDLET)
