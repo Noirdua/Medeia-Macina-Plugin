@@ -94,6 +94,14 @@ def _parse_query_keyed_spec(query_spec: Optional[str]) -> Dict[str, List[str]]:
     for src in ("aud", "a"):
         _alias(src, "audio")
 
+    type_values = [str(v).strip().lower() for v in keyed.get("type", []) if str(v).strip()]
+    if type_values:
+        last_type = type_values[-1]
+        if last_type in {"audio", "music", "song"}:
+            keyed.setdefault("audio", []).append("true")
+        elif last_type in {"video", "movie"}:
+            keyed.setdefault("audio", []).append("false")
+
     return keyed
 
 
@@ -584,6 +592,7 @@ class ytdlp(TablePluginMixin, Plugin):
 
     QUERY_ARG_CHOICES = {
         "format": ["audio", "1080", "720", "480", "360", "best", "worst", "bestvideo+bestaudio"],
+        "type": ["audio", "video"],
         "clip": ["0:00-1:00"],
         "audio": ["true", "false", "1", "0"],
         "item": ["1"],

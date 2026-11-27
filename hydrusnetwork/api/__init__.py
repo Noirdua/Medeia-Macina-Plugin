@@ -26,6 +26,20 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+_HYDRUS_GET_CACHE: dict[tuple[str, str, str, str], tuple[float, Any]] = {}
+_HYDRUS_GET_CACHE_TTL = 120.0
+_HYDRUS_CACHED_GETS = {
+    "/get_services",
+    "/add_urls/get_url_files",
+    "/get_files/file_metadata",
+}
+_HYDRUS_MUTATIONS = {
+    "/add_tags/add_tags",
+    "/add_urls/associate_url",
+    "/add_files/add_file",
+    "/add_files/undelete_files",
+}
+
 from SYS.utils import (
     decode_cbor,
     jsonify,
@@ -239,6 +253,11 @@ class HydrusNetwork:
 
         path = self._build_path(spec.endpoint, spec.query)
         url = f"{self.scheme}://{self.hostname}:{self.port}{path}"
+        cache_key = self._hydrus_get_cache_key(spec, path)
+        if cache_key is not None:
+            cached = _HYDRUS_GET_CACHE.get(cache_key)
+            if cached is not None and (time.monotonic() - cached[0]) < _HYDRUS_GET_CACHE_TTL:
+                return cached[1]
 
         # Log request details
         logger.debug(
@@ -554,7 +573,34 @@ class HydrusNetwork:
 
             raise HydrusRequestError(status, message, payload)
 
+        if cache_key is not None and status < 400:
+            _HYDRUS_GET_CACHE[cache_key] = (time.monotonic(), payload)
+        self._invalidate_hydrus_get_cache(spec)
         return payload
+
+    def _hydrus_get_cache_key(self, spec: HydrusRequestSpec, path: str) -> Optional[tuple[str, str, str, str]]:
+        endpoint = str(spec.endpoint or "").rstrip("/")
+        if str(spec.method or "").upper() != "GET" or endpoint not in _HYDRUS_CACHED_GETS:
+            return None
+        return (
+            f"{self.scheme}://{self.hostname}:{self.port}",
+            str(self.access_key or ""),
+            endpoint,
+            path,
+        )
+
+    def _invalidate_hydrus_get_cache(self, spec: HydrusRequestSpec) -> None:
+        endpoint = str(spec.endpoint or "").rstrip("/")
+        if str(spec.method or "").upper() == "GET" or endpoint not in _HYDRUS_MUTATIONS:
+            return
+        host = f"{self.scheme}://{self.hostname}:{self.port}"
+        access = str(self.access_key or "")
+        stale = [
+            key for key in _HYDRUS_GET_CACHE
+            if key[0] == host and key[1] == access and key[2] != "/get_services"
+        ]
+        for key in stale:
+            _HYDRUS_GET_CACHE.pop(key, None)
 
     def _acquire_session_key(self) -> str:
         """Acquire a session key from the Hydrus API using the access key.

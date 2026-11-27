@@ -7,6 +7,7 @@ import re
 import sys
 import tempfile
 import shutil
+import time
 from collections.abc import Mapping, Sequence as SequenceABC
 from collections import deque
 from pathlib import Path
@@ -332,10 +333,8 @@ def _resolve_ext_from_meta(meta: Dict[str, Any], mime_type: Optional[str]) -> st
                 break
     return ext
 
-_HYDRUS_INIT_CHECK_CACHE: dict[tuple[str,
-                                     str],
-                               tuple[bool,
-                                     Optional[str]]] = {}
+_HYDRUS_INIT_OK_TTL = 60.0
+_HYDRUS_INIT_CHECK_CACHE: dict[tuple[str, str], tuple[float, bool, Optional[str]]] = {}
 
 
 class HydrusStoreOperations:
@@ -455,12 +454,9 @@ class HydrusStoreOperations:
         # This MUST NOT attempt to acquire a session key.
         cache_key = (self.URL, self.API)
         cached = _HYDRUS_INIT_CHECK_CACHE.get(cache_key)
-        if cached is not None:
-            ok, err = cached
-            if not ok:
-                raise RuntimeError(
-                    f"Hydrus '{self.NAME}' unavailable: {err or 'Unavailable'}"
-                )
+        now = time.monotonic()
+        if cached is not None and cached[1] and (now - cached[0]) < _HYDRUS_INIT_OK_TTL:
+            pass
         else:
             api_version_url = f"{self.URL}/api_version"
             verify_key_url = f"{self.URL}/verify_access_key"
@@ -488,10 +484,10 @@ class HydrusStoreOperations:
                         "Hydrus /verify_access_key returned an unexpected response"
                     )
 
-                _HYDRUS_INIT_CHECK_CACHE[cache_key] = (True, None)
+                _HYDRUS_INIT_CHECK_CACHE[cache_key] = (time.monotonic(), True, None)
             except Exception as exc:
                 err = str(exc)
-                _HYDRUS_INIT_CHECK_CACHE[cache_key] = (False, err)
+                _HYDRUS_INIT_CHECK_CACHE.pop(cache_key, None)
                 raise RuntimeError(f"Hydrus '{self.NAME}' unavailable: {err}") from exc
 
         # Create a persistent client for this instance (auth via access key by default).
@@ -2699,12 +2695,16 @@ class HydrusStoreOperations:
         new_tag: str,
         *,
         target_service: str = "my tags",
+        existing_tags: Optional[List[str]] = None,
     ) -> bool:
         prefix = str(namespace or "").strip().lower() + ":"
         new_text = str(new_tag or "").strip().lower()
         if prefix == ":" or not new_text.startswith(prefix):
             return False
-        existing, _src = self.get_tag(file_hash)
+        if existing_tags is None:
+            existing, _src = self.get_tag(file_hash)
+        else:
+            existing = existing_tags
         old = [
             str(tag).strip().lower()
             for tag in existing
@@ -2780,6 +2780,12 @@ class HydrusStoreOperations:
             if not incoming_tags:
                 return True
 
+            existing_tags = kwargs.get("existing_tags")
+            if existing_tags is None:
+                try:
+                    existing_tags, _src = self.get_tag(file_hash)
+                except Exception:
+                    existing_tags = []
             title_incoming = [t for t in incoming_tags if t.startswith("title:")]
             title_replaced = False
             if title_incoming:
@@ -2788,17 +2794,11 @@ class HydrusStoreOperations:
                     "title",
                     title_incoming[-1],
                     target_service=str(service_name),
+                    existing_tags=existing_tags,
                 )
                 incoming_tags = [t for t in incoming_tags if not t.startswith("title:")]
                 if not incoming_tags:
                     return bool(title_replaced)
-
-            existing_tags = kwargs.get("existing_tags")
-            if existing_tags is None:
-                try:
-                    existing_tags, _src = self.get_tag(file_hash)
-                except Exception:
-                    existing_tags = []
             if isinstance(existing_tags, (list, tuple, set)):
                 existing_tags = [
                     str(t).strip().lower() for t in existing_tags

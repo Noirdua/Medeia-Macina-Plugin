@@ -789,6 +789,18 @@ class HydrusNetwork(Plugin):
             return None, None
         return None, None
 
+    def availability_error(self, store_name: Optional[str] = None) -> Optional[str]:
+        target = str(store_name or "").strip()
+        if not target:
+            return "Hydrus instance is missing"
+        try:
+            _name, backend = self._get_backend_instance(target)
+        except Exception as exc:
+            return str(exc)
+        if backend is None:
+            return f"Hydrus store '{target}' is unavailable"
+        return None
+
     def _configured_store_entries(self) -> List[Tuple[str, Dict[str, Any]]]:
         """Return (display_name, entry_dict) pairs for all configured Hydrus instances.
 
@@ -857,8 +869,10 @@ class HydrusNetwork(Plugin):
             return display_name, cache[display_name]
 
         error_cache = self._instance_error_cache()
-        if display_name in error_cache:
-            raise RuntimeError(error_cache[display_name])
+        cached_error = error_cache.get(display_name)
+        if cached_error and "missing URL or API" in cached_error:
+            raise RuntimeError(cached_error)
+        error_cache.pop(display_name, None)
 
         url = str(entry.get("URL") or "").strip()
         api_key = str(entry.get("API") or "").strip()
@@ -869,9 +883,7 @@ class HydrusNetwork(Plugin):
 
         try:
             backend = HydrusStoreOperations(NAME=display_name, API=api_key, URL=url)
-        except Exception as exc:
-            message = str(exc)
-            error_cache[display_name] = message
+        except Exception:
             raise
 
         cache[display_name] = backend
