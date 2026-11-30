@@ -750,13 +750,15 @@ class HydrusStoreOperations:
 
         from SYS.metadata import ensure_single_title_tag
 
+        from SYS.tag_ops import normalize_stored_tag
+
         tag_list = [
-            str(t).strip().lower() for t in (tag_list or [])
+            normalize_stored_tag(str(t)) for t in (tag_list or [])
             if isinstance(t, str) and str(t).strip()
         ]
         preferred_title = str(title or "").strip()
         tag_list = [
-            t.lower()
+            normalize_stored_tag(t)
             for t in ensure_single_title_tag(tag_list, preferred_title or None)
             if str(t).strip()
         ]
@@ -832,11 +834,6 @@ class HydrusStoreOperations:
                             if size_int > 0:
                                 break
                             break
-                if file_exists and not self.has_file(file_hash):
-                    debug(
-                        f"{self._log_prefix()} Metadata exists for {file_hash[:12]} but file bytes are missing; will re-upload"
-                    )
-                    file_exists = False
                 if file_exists:
                     debug(
                         f"{self._log_prefix()} Duplicate detected - file already in Hydrus with hash: {file_hash}"
@@ -959,9 +956,10 @@ class HydrusStoreOperations:
 
                 file_hash = hydrus_hash
             else:
-                _set_status("reusing existing file")
+                _set_status("skipping existing file")
+                return file_hash
 
-            # Add tags if provided (both for new and existing files)
+            # Add tags if provided
             if tag_list:
                 try:
                     _set_status("applying tags")
@@ -2664,6 +2662,30 @@ class HydrusStoreOperations:
             debug(f"{self._log_prefix()} get_tags failed: {exc}")
             return [], "unknown"
 
+    def get_tags_bulk(self, file_hashes: Sequence[str], **kwargs: Any) -> Dict[str, List[str]]:
+        service_name = kwargs.get("service_name") or "my tags"
+        service_key = self._get_service_key(service_name)
+        payload = self.fetch_files_metadata(
+            file_hashes,
+            include_service_keys_to_tags=True,
+            include_file_url=True,
+        )
+        found: Dict[str, List[str]] = {}
+        items = payload.get("metadata") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            return found
+        for meta in items:
+            if not isinstance(meta, dict) or meta.get("file_id") is None:
+                continue
+            file_hash = str(meta.get("hash") or "").strip().lower()
+            if len(file_hash) != 64:
+                continue
+            tags = self._extract_tags_from_hydrus_meta(meta, service_key, service_name)
+            found[file_hash] = [
+                str(tag).strip().lower() for tag in tags if isinstance(tag, str) and str(tag).strip()
+            ]
+        return found
+
     def _local_tag_services(self) -> List[tuple[str, str]]:
         client = self._client
         if client is None:
@@ -2698,7 +2720,9 @@ class HydrusStoreOperations:
         existing_tags: Optional[List[str]] = None,
     ) -> bool:
         prefix = str(namespace or "").strip().lower() + ":"
-        new_text = str(new_tag or "").strip().lower()
+        from SYS.tag_ops import normalize_stored_tag
+
+        new_text = normalize_stored_tag(str(new_tag or ""))
         if prefix == ":" or not new_text.startswith(prefix):
             return False
         if existing_tags is None:
@@ -2768,12 +2792,14 @@ class HydrusStoreOperations:
 
             from SYS.metadata import ensure_single_title_tag
 
+            from SYS.tag_ops import normalize_stored_tag
+
             incoming_tags = [
-                str(t).strip().lower() for t in (tags or [])
+                normalize_stored_tag(str(t)) for t in (tags or [])
                 if isinstance(t, str) and str(t).strip()
             ]
             incoming_tags = [
-                str(t).strip().lower()
+                normalize_stored_tag(str(t))
                 for t in ensure_single_title_tag(incoming_tags)
                 if str(t).strip()
             ]
@@ -3268,8 +3294,10 @@ class HydrusStoreOperations:
                 h = str(file_identifier or "").strip().lower()
                 if len(h) != 64:
                     continue
-                add_list = [str(t).strip().lower() for t in (add_tags or []) if isinstance(t, str) and str(t).strip()]
-                remove_list = [str(t).strip().lower() for t in (remove_tags or []) if isinstance(t, str) and str(t).strip()]
+                from SYS.tag_ops import normalize_stored_tag
+
+                add_list = [normalize_stored_tag(str(t)) for t in (add_tags or []) if isinstance(t, str) and str(t).strip()]
+                remove_list = [normalize_stored_tag(str(t)) for t in (remove_tags or []) if isinstance(t, str) and str(t).strip()]
                 if not add_list and not remove_list:
                     continue
                 key = (tuple(sorted(add_list)), tuple(sorted(remove_list)))
