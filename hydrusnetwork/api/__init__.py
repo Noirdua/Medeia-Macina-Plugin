@@ -214,6 +214,10 @@ class HydrusNetwork:
             if "content-length" not in {k.lower() for k in headers}:
                 connection.putheader("Content-Length", str(int(file_size)))
             connection.endheaders()
+            pace_after = 64 * 1024 * 1024
+            max_bytes_per_second = 1_500_000 if file_size >= pace_after else 0
+            window_started = time.monotonic()
+            window_sent = 0
             with file_path.open("rb") as handle:
                 while True:
                     chunk = handle.read(max(1, int(chunk_size)))
@@ -221,15 +225,29 @@ class HydrusNetwork:
                         break
                     connection.send(chunk)
                     sent += len(chunk)
+                    window_sent += len(chunk)
+                    if max_bytes_per_second and sent >= pace_after:
+                        elapsed = time.monotonic() - window_started
+                        allowed = max_bytes_per_second * max(elapsed, 0.001)
+                        if window_sent > allowed:
+                            time.sleep((window_sent - allowed) / max_bytes_per_second)
+                            window_started = time.monotonic()
+                            window_sent = 0
                     try:
                         on_progress(sent, final=False)
                     except Exception:
                         pass
+            sock = getattr(connection, "sock", None)
+            if sock is not None:
+                try:
+                    sock.settimeout(max(float(timeout), 7200.0))
+                except Exception:
+                    pass
+            response = connection.getresponse()
             try:
                 on_progress(sent, final=True)
             except Exception:
                 pass
-            response = connection.getresponse()
             body = response.read() or b""
             content_type = response.getheader("Content-Type", "") or ""
             return int(response.status), str(response.reason or ""), body, content_type
@@ -285,7 +303,9 @@ class HydrusNetwork:
                         raise FileNotFoundError(error_msg)
 
                     file_size = file_path.stat().st_size
-                    headers["Content-Type"] = spec.content_type or "application/octet-stream"
+                    headers["Content-Type"] = "application/octet-stream"
+                    headers["Accept"] = "application/json"
+                    headers.pop("Content-Encoding", None)
                     # Hydrus expects the raw file bytes as the POST body. Prefer a
                     # Content-Length body over chunked transfer encoding — some Hydrus
                     # server stacks mis-handle chunked uploads on larger files and then
@@ -306,8 +326,8 @@ class HydrusNetwork:
                         upload_io_timeout = float(self.upload_io_timeout)
                     except Exception:
                         upload_io_timeout = 120.0
-                    size_based_timeout = max(120.0, float(file_size) / (1024.0 * 1024.0) + 60.0)
-                    size_based_timeout = min(size_based_timeout, 30.0 * 60.0)
+                    size_based_timeout = max(120.0, float(file_size) / (256.0 * 1024.0) + 120.0)
+                    size_based_timeout = min(size_based_timeout, 3.0 * 60.0 * 60.0)
                     if upload_io_timeout <= 0:
                         effective_io_timeout = None
                     else:
@@ -355,7 +375,7 @@ class HydrusNetwork:
                     label = str(spec.transfer_label or getattr(file_path, "name", None) or "upload")
                     traffic_sent_total = [0]
 
-                    upload_attempts = 5
+                    upload_attempts = 1 if file_size >= 64 * 1024 * 1024 else 2
                     last_upload_exc: Exception | None = None
                     for attempt in range(upload_attempts):
                         sent_this_attempt = [0]
@@ -437,6 +457,8 @@ class HydrusNetwork:
                                 f"{self._log_prefix()} Upload timeout/error on attempt {attempt + 1}/{upload_attempts}: {exc} "
                                 f"(attempt_bytes={int(sent_this_attempt[0])}, total_traffic_bytes={int(traffic_sent_total[0])})"
                             )
+                            if int(sent_this_attempt[0]) >= file_size:
+                                raise
                             if attempt < upload_attempts - 1:
                                 try:
                                     backoff = (2 ** attempt) * 0.75 + (0.25 * (time.time() % 1.0))
