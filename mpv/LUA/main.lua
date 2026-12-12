@@ -3010,8 +3010,11 @@ local function _start_screenshot_store_save(store, out_path, tags)
     if screenshot_url == '' or not screenshot_url:match('^https?://') then
         screenshot_url = ''
     end
+    -- -path is required: a bare positional used to be read as the plugin name.
+    -- Backslashes become "/" so the path survives tokenizing on Windows, where
+    -- backslash is not an escape character.
     local cmd = 'file -add -plugin hydrusnetwork -instance ' .. quote_pipeline_arg(store)
-        .. ' ' .. quote_pipeline_arg(out_path)
+        .. ' -path ' .. quote_pipeline_arg((tostring(out_path):gsub('\\', '/')))
     if screenshot_url ~= '' then
         cmd = cmd .. ' -url ' .. quote_pipeline_arg(screenshot_url)
     end
