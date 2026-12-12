@@ -4,7 +4,7 @@ local msg = require 'mp.msg'
 
 local M = {}
 
-    local MEDEIA_LUA_VERSION = '2026-09-18.4'
+    local MEDEIA_LUA_VERSION = '2026-12-11.1'
 local MEDEIA_HELPER_MIN_VERSION = '2026-03-23.1'
 
 -- Expose a tiny breadcrumb for debugging which script version is loaded.
@@ -523,7 +523,15 @@ lyric_set_visible(true)
 -- Configuration (global so _lua_log can see python_path early)
 opts = {
     python_path = "python",
-    cli_path = nil, -- Will be auto-detected if nil
+    cli_path = "", -- Path to CLI.py; auto-detected when empty
+    -- When the REPL is not running, queue-style actions (screenshot save,
+    -- download to store/folder) run the command themselves in a one-shot
+    -- `CLI.py pipeline` process. Set repl_fallback=no to require the REPL.
+    repl_fallback = true,
+    -- Detached one-shot processes keep running after mpv exits and report back
+    -- over mpv IPC. With oneshot_detach=no the process is tied to mpv and the
+    -- result (including stderr) is shown by this script.
+    oneshot_detach = true,
     -- Video output fallback: "auto" (use mpv.conf), "quality" (gpu-next) or
     -- "compat" (gpu). Toggle at runtime with Alt+V or script-message medeia-vo-cycle.
     vo_mode = "auto"
@@ -2772,9 +2780,9 @@ local function _queue_pipeline_in_repl(pipeline_cmd, queued_message, failure_pre
         return false
     end
 
+    local repl_detail = 'REPL not running'
     do
         local repo_root = _detect_repo_root()
-        local detail = 'REPL not running'
         if repo_root ~= '' then
             local log_dir = utils.join_path(repo_root, 'Log')
             if _path_exists(log_dir) then
@@ -2792,7 +2800,7 @@ local function _queue_pipeline_in_repl(pipeline_cmd, queued_message, failure_pre
                             local now = (os and os.time) and os.time() or nil
                             if status == '' or status == 'running' then
                                 if updated_at and updated_at > 0 and now and (now - updated_at) <= 3 then
-                                    detail = ''
+                                    repl_detail = ''
                                 end
                             end
                         end
@@ -2800,12 +2808,8 @@ local function _queue_pipeline_in_repl(pipeline_cmd, queued_message, failure_pre
                 end
             end
         end
-        if detail ~= '' then
-            _lua_log(queue_label .. ': repl unavailable err=' .. detail)
-            mp.osd_message((failure_prefix or 'REPL queue failed') .. ': ' .. detail, 5)
-            return false
-        end
     end
+    local repl_alive = (repl_detail == '')
 
     local queue_metadata = { kind = 'mpv-download' }
     if type(metadata) == 'table' then
@@ -2826,6 +2830,16 @@ local function _queue_pipeline_in_repl(pipeline_cmd, queued_message, failure_pre
                 message = 'medeia-pipeline-event',
             }
         end
+    end
+
+    if not repl_alive then
+        if M._oneshot_enabled() then
+            _lua_log(queue_label .. ': repl unavailable (' .. repl_detail .. '); running one-shot')
+            return M._run_pipeline_oneshot(pipeline_cmd, queue_metadata, queue_label, failure_prefix, queued_message)
+        end
+        _lua_log(queue_label .. ': repl unavailable err=' .. repl_detail)
+        mp.osd_message((failure_prefix or 'REPL queue failed') .. ': ' .. repl_detail, 5)
+        return false
     end
 
     _lua_log(queue_label .. ': queueing repl cmd=' .. pipeline_cmd)
@@ -2875,6 +2889,11 @@ local function _queue_pipeline_in_repl(pipeline_cmd, queued_message, failure_pre
             end
 
             local detail = tostring(err or (resp and resp.error) or 'unknown')
+            if detail:find('REPL not running', 1, true) ~= nil and M._oneshot_enabled() then
+                _lua_log(queue_label .. ': helper reports repl not running; running one-shot')
+                M._run_pipeline_oneshot(pipeline_cmd, queue_metadata, queue_label, failure_prefix, queued_message)
+                return
+            end
             _lua_log(queue_label .. ': queue failed err=' .. detail)
             mp.osd_message((failure_prefix or 'REPL queue failed') .. ': ' .. detail, 5)
         end
@@ -5600,7 +5619,21 @@ function M._resolve_cli_entrypoint()
     return configured ~= '' and configured or 'CLI.py'
 end
 
-function M._build_pipeline_cli_args(pipeline_cmd, seeds)
+function M._cli_launch_script(cli_path)
+    -- `python CLI.py ...` only defines classes on older Medeia-Macina checkouts
+    -- (no __main__ guard), so prefer the real entry point next to it.
+    cli_path = trim(tostring(cli_path or ''))
+    local dir = cli_path:match('^(.*)[/\\][^/\\]+$')
+    if dir and dir ~= '' and cli_path:lower():match('cli%.py$') then
+        local entry = utils.join_path(dir, 'scripts/cli_entry.py')
+        if _path_exists(entry) then
+            return entry
+        end
+    end
+    return cli_path
+end
+
+function M._build_pipeline_cli_args(pipeline_cmd, seeds, metadata)
     pipeline_cmd = trim(tostring(pipeline_cmd or ''))
     if pipeline_cmd == '' then
         return nil, 'empty pipeline command'
@@ -5614,7 +5647,7 @@ function M._build_pipeline_cli_args(pipeline_cmd, seeds)
         return nil, 'python not found'
     end
 
-    local cli_path = M._resolve_cli_entrypoint()
+    local cli_path = M._cli_launch_script(M._resolve_cli_entrypoint())
     local args = { python, cli_path, 'pipeline', '--pipeline', pipeline_cmd }
     if seeds ~= nil then
         local seeds_json = utils.format_json(seeds)
@@ -5623,8 +5656,107 @@ function M._build_pipeline_cli_args(pipeline_cmd, seeds)
             args[#args + 1] = seeds_json
         end
     end
+    if type(metadata) == 'table' and next(metadata) ~= nil then
+        local metadata_json = utils.format_json(metadata)
+        if type(metadata_json) == 'string' and metadata_json ~= '' then
+            args[#args + 1] = '--metadata-json'
+            args[#args + 1] = metadata_json
+        end
+    end
 
     return args, nil
+end
+
+function M._oneshot_enabled()
+    local v = opts and opts.repl_fallback
+    if v == nil then
+        return true
+    end
+    if type(v) == 'string' then
+        v = v:lower()
+        return not (v == 'no' or v == 'false' or v == '0' or v == 'off' or v == '')
+    end
+    return v and true or false
+end
+
+-- Run a pipeline in its own `pipeline` process when no REPL is available.
+-- Progress/OSD results come back over mpv IPC (same metadata the REPL honours);
+-- in attached mode this script reports the exit status itself.
+function M._run_pipeline_oneshot(pipeline_cmd, metadata, queue_label, failure_prefix, queued_message)
+    failure_prefix = tostring(failure_prefix or 'Command failed')
+    queue_label = tostring(queue_label or 'oneshot')
+
+    local detach = true
+    do
+        local v = opts and opts.oneshot_detach
+        if type(v) == 'string' then
+            v = v:lower()
+            detach = not (v == 'no' or v == 'false' or v == '0' or v == 'off')
+        elseif v ~= nil then
+            detach = v and true or false
+        end
+    end
+
+    local cli_metadata = {}
+    for key, value in pairs(type(metadata) == 'table' and metadata or {}) do
+        cli_metadata[key] = value
+    end
+    local notify = type(cli_metadata.mpv_notify) == 'table' and cli_metadata.mpv_notify or nil
+    if not detach then
+        -- Attached: this script reports the result, so the CLI must not also OSD.
+        cli_metadata.mpv_notify = nil
+    end
+
+    ensure_mpv_ipc_server()
+    local args, build_err = M._build_pipeline_cli_args(pipeline_cmd, nil, cli_metadata)
+    if type(args) ~= 'table' then
+        _lua_log(queue_label .. ': one-shot build failed err=' .. tostring(build_err))
+        mp.osd_message(failure_prefix .. ': ' .. tostring(build_err or 'cannot build command'), 5)
+        return false
+    end
+
+    _lua_log(queue_label .. ': one-shot argv python=' .. tostring(args[1]) .. ' script=' .. tostring(args[2]) .. ' detach=' .. tostring(detach))
+    local started_text = trim(tostring(queued_message or ''))
+    started_text = started_text:gsub('^Queued in REPL', 'Started without REPL')
+    if started_text == '' then
+        started_text = 'Started without REPL: ' .. trim(queue_label)
+    end
+    mp.osd_message(started_text, 3)
+
+    if detach then
+        local ok, result, detail = _run_subprocess_command({ name = 'subprocess', args = args, detach = true })
+        if not ok then
+            _lua_log(queue_label .. ': one-shot spawn failed ' .. tostring(detail))
+            mp.osd_message(failure_prefix .. ': could not start ' .. tostring(args[1]) .. ' (' .. tostring(detail) .. ')', 6)
+            return false
+        end
+        return true
+    end
+
+    mp.command_native_async({
+        name = 'subprocess',
+        args = args,
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+    }, function(success, result, err)
+        local status = type(result) == 'table' and tonumber(result.status) or nil
+        local proc_err = type(result) == 'table' and trim(tostring(result.error_string or '')) or ''
+        if success and status == 0 and proc_err == '' then
+            _lua_log(queue_label .. ': one-shot completed')
+            local text = notify and trim(tostring(notify.success_text or '')) or ''
+            mp.osd_message(text ~= '' and text or 'Command completed', 3.5)
+            return
+        end
+        local stderr = type(result) == 'table' and trim(tostring(result.stderr or '')) or ''
+        local stdout = type(result) == 'table' and trim(tostring(result.stdout or '')) or ''
+        local last = stderr:match('([^\r\n]+)%s*$') or stdout:match('([^\r\n]+)%s*$') or ''
+        local detail = last ~= '' and last or (proc_err ~= '' and proc_err or tostring(err or ('exit ' .. tostring(status))))
+        _lua_log(queue_label .. ': one-shot failed ' .. _describe_subprocess_result(result))
+        local prefix = notify and trim(tostring(notify.failure_text or '')) or ''
+        mp.osd_message((prefix ~= '' and prefix or failure_prefix) .. ': ' .. detail, 6)
+    end)
+    return true
 end
 
 function M._run_pipeline_cli_detached(pipeline_cmd, seeds)
@@ -6436,7 +6568,7 @@ local function detect_script_dir()
 end
 
 local script_dir = detect_script_dir() or ""
-if not opts.cli_path then
+if not opts.cli_path or opts.cli_path == "" then
     -- Try to locate CLI.py by walking up from this script directory.
     -- Typical layout here is: <repo>/MPV/LUA/main.lua, and <repo>/CLI.py
     opts.cli_path = find_file_upwards(script_dir, "CLI.py", 6) or "CLI.py"

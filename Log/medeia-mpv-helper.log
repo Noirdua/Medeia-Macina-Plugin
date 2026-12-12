@@ -1,0 +1,255 @@
+[2026-12-12 03:35:59] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/A.sock
+[2026-12-12 03:35:59] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:35:59] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:35:59] [helper] requested mpv log messages level=warn
+[2026-12-12 03:35:59] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:35:59] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:35:59] [helper] startup store-choices count=0 items=
+[2026-12-12 03:35:59] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:35:59] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:35:59] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:35:59] [helper] connected to ipc=/tmp/mmtest/A.sock
+[2026-12-12 03:35:59] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:36:02] [mpv] (previous line repeated 3x)
+[2026-12-12 03:36:02] [mpv error] ipc_5 Read error (Connection reset by peer)
+[2026-12-12 03:36:02] [mpv error] ipc_6 Write error (Broken pipe)
+[2026-12-12 03:36:02] [mpv error] ipc_7 Write error (Broken pipe)
+[2026-12-12 03:36:02] [mpv error] ipc_8 Write error (Broken pipe)
+[2026-12-12 03:36:02] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:36:10] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:36:10] [mpv] (previous line repeated 7x)
+[2026-12-12 03:36:10] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:36:13] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/A.sock
+[2026-12-12 03:36:13] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:36:13] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:36:13] [helper] requested mpv log messages level=warn
+[2026-12-12 03:36:13] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:36:13] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:36:13] [helper] startup store-choices count=0 items=
+[2026-12-12 03:36:13] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:36:13] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:36:13] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:36:13] [helper] connected to ipc=/tmp/mmtest/A.sock
+[2026-12-12 03:36:14] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:36:15] [mpv] (previous line repeated 2x)
+[2026-12-12 03:36:15] [mpv error] ipc_4 Read error (Connection reset by peer)
+[2026-12-12 03:36:16] [mpv error] ipc_5 Write error (Broken pipe)
+[2026-12-12 03:36:16] [mpv error] ipc_6 Write error (Broken pipe)
+[2026-12-12 03:36:16] [mpv error] ipc_7 Write error (Broken pipe)
+[2026-12-12 03:36:16] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:36:23] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:36:23] [mpv] (previous line repeated 7x)
+[2026-12-12 03:36:23] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:36:31] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/B.sock
+[2026-12-12 03:36:31] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:36:31] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:36:31] [helper] requested mpv log messages level=warn
+[2026-12-12 03:36:31] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:36:31] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:36:31] [helper] startup store-choices count=0 items=
+[2026-12-12 03:36:31] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:36:31] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:36:31] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:36:31] [helper] connected to ipc=/tmp/mmtest/B.sock
+[2026-12-12 03:36:32] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:36:34] [mpv] (previous line repeated 2x)
+[2026-12-12 03:36:34] [mpv error] ipc_5 Read error (Connection reset by peer)
+[2026-12-12 03:36:35] [mpv error] ipc_6 Write error (Broken pipe)
+[2026-12-12 03:36:35] [mpv error] ipc_7 Write error (Broken pipe)
+[2026-12-12 03:36:35] [mpv error] ipc_8 Write error (Broken pipe)
+[2026-12-12 03:36:35] [mpv error] main_test [medeia] pipeline-event: phase=completed event= success=false kind=mpv-download error=Stage 'file' failed with exit code 1
+[2026-12-12 03:36:35] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:36:41] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:36:41] [mpv] (previous line repeated 6x)
+[2026-12-12 03:36:41] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:36:41] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/C.sock
+[2026-12-12 03:36:41] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:36:41] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:36:41] [helper] requested mpv log messages level=warn
+[2026-12-12 03:36:41] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:36:41] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:36:41] [helper] startup store-choices count=0 items=
+[2026-12-12 03:36:41] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:36:41] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:36:41] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:36:41] [helper] connected to ipc=/tmp/mmtest/C.sock
+[2026-12-12 03:36:41] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:36:44] [mpv] (previous line repeated 3x)
+[2026-12-12 03:36:44] [mpv error] ipc_5 Read error (Connection reset by peer)
+[2026-12-12 03:36:45] [mpv error] ipc_6 Write error (Broken pipe)
+[2026-12-12 03:36:45] [mpv error] ipc_7 Write error (Broken pipe)
+[2026-12-12 03:36:45] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:36:51] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:36:51] [mpv] (previous line repeated 6x)
+[2026-12-12 03:36:51] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:36:51] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/D.sock
+[2026-12-12 03:36:51] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:36:51] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:36:51] [helper] requested mpv log messages level=warn
+[2026-12-12 03:36:51] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:36:51] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:36:51] [helper] startup store-choices count=0 items=
+[2026-12-12 03:36:51] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:36:51] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:36:51] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:36:51] [helper] connected to ipc=/tmp/mmtest/D.sock
+[2026-12-12 03:36:53] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:36:54] [mpv] (previous line repeated 2x)
+[2026-12-12 03:36:54] [mpv error] ipc_5 Read error (Connection reset by peer)
+[2026-12-12 03:36:55] [mpv error] ipc_6 Write error (Broken pipe)
+[2026-12-12 03:36:55] [mpv error] ipc_7 Write error (Broken pipe)
+[2026-12-12 03:36:55] [mpv error] main_test [medeia] pipeline-event: phase=completed event= success=false kind=mpv-download error=Stage 'file' failed with exit code 1
+[2026-12-12 03:36:55] [mpv error] main_test [medeia] test-queue: one-shot failed status=1, killed=false, stdout=File path could not be resolved
+[2026-12-12 03:36:55] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:01] [helper] ipc unavailable via request-poll-read; waiting 12.0s for reconnect
+[2026-12-12 03:37:01] [helper] ipc restored via main-idle
+[2026-12-12 03:37:01] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:37:01] [mpv] (previous line repeated 6x)
+[2026-12-12 03:37:01] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:37:02] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/E.sock
+[2026-12-12 03:37:02] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:37:02] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:37:02] [helper] requested mpv log messages level=warn
+[2026-12-12 03:37:02] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:37:02] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:37:02] [helper] startup store-choices count=0 items=
+[2026-12-12 03:37:02] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:37:02] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:37:02] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:37:02] [helper] connected to ipc=/tmp/mmtest/E.sock
+[2026-12-12 03:37:03] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:04] [mpv] (previous line repeated 2x)
+[2026-12-12 03:37:04] [mpv error] ipc_5 Read error (Connection reset by peer)
+[2026-12-12 03:37:05] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:08] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:37:08] [mpv] (previous line repeated 3x)
+[2026-12-12 03:37:08] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:37:09] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/F.sock
+[2026-12-12 03:37:09] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:37:09] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:37:09] [helper] requested mpv log messages level=warn
+[2026-12-12 03:37:09] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:37:09] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:37:09] [helper] startup store-choices count=0 items=
+[2026-12-12 03:37:09] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:37:09] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:37:09] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:37:09] [helper] connected to ipc=/tmp/mmtest/F.sock
+[2026-12-12 03:37:09] [mpv error] main_test Subprocess failed: init
+[2026-12-12 03:37:10] [mpv] (previous line repeated 9x)
+[2026-12-12 03:37:10] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:11] [mpv error] main_test Subprocess failed: init
+[2026-12-12 03:37:11] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:11] [mpv error] ipc_5 Read error (Connection reset by peer)
+[2026-12-12 03:37:11] [mpv error] main_test Subprocess failed: init
+[2026-12-12 03:37:12] [mpv] (previous line repeated 3x)
+[2026-12-12 03:37:12] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:13] [mpv error] main_test Subprocess failed: init
+[2026-12-12 03:37:13] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:15] [mpv error] main_test Subprocess failed: init
+[2026-12-12 03:37:15] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:15] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:37:15] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:37:34] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/D.sock
+[2026-12-12 03:37:34] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:37:34] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:37:34] [helper] requested mpv log messages level=warn
+[2026-12-12 03:37:34] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:37:34] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:37:34] [helper] startup store-choices count=0 items=
+[2026-12-12 03:37:34] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:37:34] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:37:34] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:37:34] [helper] connected to ipc=/tmp/mmtest/D.sock
+[2026-12-12 03:37:35] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:37] [mpv] (previous line repeated 2x)
+[2026-12-12 03:37:37] [mpv error] ipc_4 Read error (Connection reset by peer)
+[2026-12-12 03:37:37] [mpv error] ipc_5 Write error (Broken pipe)
+[2026-12-12 03:37:37] [mpv error] ipc_6 Write error (Broken pipe)
+[2026-12-12 03:37:37] [mpv error] main_test [medeia] pipeline-event: phase=completed event= success=false kind=mpv-download error=Stage 'file' failed with exit code 1
+[2026-12-12 03:37:37] [mpv error] main_test [medeia] test-queue: one-shot failed status=1, killed=false, stdout=File path could not be resolved
+[2026-12-12 03:37:38] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:44] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:37:44] [mpv] (previous line repeated 6x)
+[2026-12-12 03:37:44] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:37:44] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/G.sock
+[2026-12-12 03:37:44] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:37:44] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:37:44] [helper] requested mpv log messages level=warn
+[2026-12-12 03:37:44] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:37:44] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:37:44] [helper] startup store-choices count=0 items=
+[2026-12-12 03:37:44] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:37:44] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:37:44] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:37:44] [helper] connected to ipc=/tmp/mmtest/G.sock
+[2026-12-12 03:37:45] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:47] [mpv] (previous line repeated 2x)
+[2026-12-12 03:37:47] [mpv error] ipc_5 Read error (Connection reset by peer)
+[2026-12-12 03:37:48] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:37:50] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:37:50] [mpv] (previous line repeated 2x)
+[2026-12-12 03:37:50] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:38:05] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/H.sock
+[2026-12-12 03:38:05] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:38:05] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:38:05] [helper] requested mpv log messages level=warn
+[2026-12-12 03:38:05] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:38:05] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:38:05] [helper] startup store-choices count=0 items=
+[2026-12-12 03:38:05] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:38:05] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:38:05] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:38:05] [helper] connected to ipc=/tmp/mmtest/H.sock
+[2026-12-12 03:38:06] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:38:08] [mpv] (previous line repeated 2x)
+[2026-12-12 03:38:08] [mpv error] ipc_5 Read error (Connection reset by peer)
+[2026-12-12 03:38:08] [mpv error] ipc_6 Write error (Broken pipe)
+[2026-12-12 03:38:08] [mpv error] ipc_7 Write error (Broken pipe)
+[2026-12-12 03:38:08] [mpv error] ipc_8 Write error (Broken pipe)
+[2026-12-12 03:38:09] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:38:14] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:38:14] [mpv] (previous line repeated 5x)
+[2026-12-12 03:38:14] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:38:28] [helper] version=2026-09-18.4 started ipc=/tmp/mmtest/H.sock
+[2026-12-12 03:38:28] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:38:28] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:38:28] [helper] requested mpv log messages level=warn
+[2026-12-12 03:38:28] [helper] published helper version 2026-09-18.4
+[2026-12-12 03:38:28] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:38:28] [helper] startup store-choices count=0 items=
+[2026-12-12 03:38:28] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:38:28] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:38:28] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:38:28] [helper] connected to ipc=/tmp/mmtest/H.sock
+[2026-12-12 03:38:29] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:38:30] [mpv] (previous line repeated 2x)
+[2026-12-12 03:38:30] [mpv error] ipc_4 Read error (Connection reset by peer)
+[2026-12-12 03:38:30] [mpv error] ipc_5 Write error (Broken pipe)
+[2026-12-12 03:38:30] [mpv error] ipc_6 Write error (Broken pipe)
+[2026-12-12 03:38:30] [mpv error] ipc_7 Write error (Broken pipe)
+[2026-12-12 03:38:31] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:38:36] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:38:36] [mpv] (previous line repeated 5x)
+[2026-12-12 03:38:36] [helper] exiting reason=mpv closed ipc stream
+[2026-12-12 03:39:13] [helper] version=2026-12-11.1 started ipc=/tmp/mmtest/A.sock
+[2026-12-12 03:39:13] [helper] file=/workspace/medeia/Medeia-Macina-Plugin/mpv/pipeline_helper.py cwd=/workspace/medeia/Medeia-Macina
+[2026-12-12 03:39:13] [helper] config_root=/workspace/medeia/Medeia-Macina-Plugin config.conf=False
+[2026-12-12 03:39:13] [helper] requested mpv log messages level=warn
+[2026-12-12 03:39:13] [helper] published helper version 2026-12-11.1
+[2026-12-12 03:39:13] [helper] ready heartbeat armed prop=user-data/medeia-pipeline-ready
+[2026-12-12 03:39:13] [helper] startup store-choices count=0 items=
+[2026-12-12 03:39:13] [helper] published store-choices to user-data/medeia-store-choices-cached
+[2026-12-12 03:39:13] [helper] published config temp to user-data/medeia-config-temp=/tmp
+[2026-12-12 03:39:13] [helper] failed to pin ytdl-path/cookies: ModuleNotFoundError: No module named 'plugins.ytdlp'
+[2026-12-12 03:39:13] [helper] connected to ipc=/tmp/mmtest/A.sock
+[2026-12-12 03:39:14] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:39:16] [mpv] (previous line repeated 2x)
+[2026-12-12 03:39:16] [mpv error] ipc_5 Read error (Connection reset by peer)
+[2026-12-12 03:39:16] [mpv error] ipc_6 Write error (Broken pipe)
+[2026-12-12 03:39:17] [mpv error] ipc_8 Write error (Broken pipe)
+[2026-12-12 03:39:17] [mpv error] ipc_7 Write error (Broken pipe)
+[2026-12-12 03:39:17] [mpv fatal] cplayer No video or audio streams selected.
+[2026-12-12 03:39:22] [helper] shutdown requested: mpv closed ipc stream
+[2026-12-12 03:39:22] [mpv] (previous line repeated 5x)
+[2026-12-12 03:39:22] [helper] exiting reason=mpv closed ipc stream

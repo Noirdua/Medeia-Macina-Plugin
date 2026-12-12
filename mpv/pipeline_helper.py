@@ -20,7 +20,7 @@ This helper is intentionally minimal: one request at a time, last-write-wins.
 
 from __future__ import annotations
 
-MEDEIA_MPV_HELPER_VERSION = "2026-09-18.4"
+MEDEIA_MPV_HELPER_VERSION = "2026-12-11.1"
 
 import argparse
 import json
@@ -992,9 +992,14 @@ def _run_op(op: str, data: Any) -> Dict[str, Any]:
                 except Exception:
                     pass
 
+        # `python CLI.py` has no __main__ guard on older checkouts; the
+        # scripts/cli_entry.py launcher works on every version.
+        cli_script = _repo_root() / "scripts" / "cli_entry.py"
+        if not cli_script.exists():
+            cli_script = _repo_root() / "CLI.py"
         cmd = [
             py,
-            str((_repo_root() / "CLI.py").resolve()),
+            str(cli_script.resolve()),
             "pipeline",
             "--pipeline",
             pipeline_text,
