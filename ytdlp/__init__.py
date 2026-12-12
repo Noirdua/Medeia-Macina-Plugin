@@ -974,10 +974,14 @@ class ytdlp(TablePluginMixin, Plugin):
             debug(f"[ytdlp] resolve_playback_url failed for {url_str}: {holder[1]}")
             return None
         payload = holder[0]
+        # A video-only stream WITH a separate audio URL plays fine (it is loaded
+        # with audio-file=), so only retry via HLS when there is no audio at all.
+        # The retry is a second full extraction (it doubled the resolve time).
         if (
             not prefer_hls
             and _is_youtube_url(url_str)
             and payload.get("video_only")
+            and not str(payload.get("audio_url") or "").strip()
         ):
             height = _selector_height(format_selector) or payload.get("height")
             fallback_selector = f"best[height<={height}]/best" if height else "best"

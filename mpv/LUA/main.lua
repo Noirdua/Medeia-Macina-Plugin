@@ -2,9 +2,91 @@ local mp = require 'mp'
 local utils = require 'mp.utils'
 local msg = require 'mp.msg'
 
+-- [timing] instrumentation (2026-12-12): every hook and file event handler logs
+-- start/end with its duration into the mpv log; any other event, observer,
+-- script-message or timer callback slower than 100 ms logs a SLOW line. This
+-- shows exactly which handler blocks when mpv stalls on a file load.
+do
+    local _clock = mp.get_time
+    local _unpack = table.unpack or unpack
+    local SLOW_MS = 100
+    local ALWAYS_EVENTS = { ['start-file'] = true, ['end-file'] = true, ['file-loaded'] = true }
+    local _wrapped = setmetatable({}, { __mode = 'k' })
+
+    local function _pack(...)
+        return { n = select('#', ...), ... }
+    end
+
+    local function _wrap(kind, name, fn, always)
+        if type(fn) ~= 'function' then
+            return fn
+        end
+        local w = function(...)
+            local t0 = _clock()
+            if always then
+                msg.info(string.format('[timing] %s %s start', kind, tostring(name)))
+            end
+            local res = _pack(pcall(fn, ...))
+            local dt = (_clock() - t0) * 1000
+            if always then
+                msg.info(string.format('[timing] %s %s end %.0fms%s', kind, tostring(name), dt, res[1] and '' or ' (error)'))
+            elseif dt >= SLOW_MS then
+                msg.warn(string.format('[timing] SLOW %s %s took %.0fms', kind, tostring(name), dt))
+            end
+            if not res[1] then
+                error(res[2], 0)
+            end
+            return _unpack(res, 2, res.n)
+        end
+        _wrapped[fn] = w
+        return w
+    end
+
+    local add_hook, register_event, observe_property = mp.add_hook, mp.register_event, mp.observe_property
+    local unregister_event, unobserve_property = mp.unregister_event, mp.unobserve_property
+    local register_script_message, add_timeout, add_periodic_timer = mp.register_script_message, mp.add_timeout, mp.add_periodic_timer
+
+    mp.add_hook = function(name, prio, fn)
+        return add_hook(name, prio, _wrap('hook', name, fn, true))
+    end
+    mp.register_event = function(name, fn)
+        return register_event(name, _wrap('event', name, fn, ALWAYS_EVENTS[name]))
+    end
+    mp.unregister_event = function(fn)
+        return unregister_event(_wrapped[fn] or fn)
+    end
+    mp.observe_property = function(name, kind, fn)
+        return observe_property(name, kind, _wrap('observer', name, fn, false))
+    end
+    mp.unobserve_property = function(fn)
+        return unobserve_property(_wrapped[fn] or fn)
+    end
+    mp.register_script_message = function(name, fn)
+        return register_script_message(name, _wrap('script-message', name, fn, false))
+    end
+    mp.add_timeout = function(seconds, fn, ...)
+        return add_timeout(seconds, _wrap('timeout', tostring(seconds) .. 's', fn, false), ...)
+    end
+    mp.add_periodic_timer = function(seconds, fn, ...)
+        return add_periodic_timer(seconds, _wrap('periodic', tostring(seconds) .. 's', fn, false), ...)
+    end
+
+    -- Breadcrumbs for the load sequence and for VO re-creation (a VO reinit on
+    -- Windows destroys the window; see mpv.conf d3d11-flip note).
+    register_event('start-file', function()
+        msg.info('[timing] start-file path=' .. tostring(mp.get_property('path')))
+    end)
+    register_event('end-file', function(ev)
+        msg.info('[timing] end-file reason=' .. tostring(ev and ev.reason))
+    end)
+    observe_property('current-vo', 'string', function(_, vo)
+        msg.info('[timing] current-vo=' .. tostring(vo))
+    end)
+end
+
 local M = {}
 
-    local MEDEIA_LUA_VERSION = '2026-12-11.3'
+    local MEDEIA_LUA_VERSION = '2026-12-12.1'
 local MEDEIA_HELPER_MIN_VERSION = '2026-03-23.1'
 
 -- Expose a tiny breadcrumb for debugging which script version is loaded.
