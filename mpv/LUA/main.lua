@@ -1593,9 +1593,22 @@ local function attempt_start_pipeline_helper_async(callback)
     local ok, result, detail = _run_subprocess_command({ name = 'subprocess', args = args, detach = true })
     _lua_log('attempt_start_pipeline_helper_async: detached spawn result ' .. tostring(detail or ''))
     if not ok then
-        _lua_log('attempt_start_pipeline_helper_async: detached spawn failed, retrying blocking')
-        ok, result, detail = _run_subprocess_command({ name = 'subprocess', args = args })
-        _lua_log('attempt_start_pipeline_helper_async: blocking spawn result ' .. tostring(detail or ''))
+        -- Never retry *blocking*: the helper is long-lived, so a synchronous
+        -- subprocess froze this script and kept mpv alive with its window closed
+        -- until the helper exited (pipe open but unanswered = "mpv busy").
+        -- Detached spawns fail e.g. inside a job object that forbids breakaway
+        -- (mpv launched by a browser native host). An async attached subprocess
+        -- is owned by mpv and aborted on shutdown.
+        _lua_log('attempt_start_pipeline_helper_async: detached spawn failed (' .. tostring(detail or '') .. '), retrying async attached')
+        local ok_async, async_err = pcall(mp.command_native_async, {
+            name = 'subprocess',
+            args = args,
+            playback_only = false,
+        }, function(success, res, err)
+            _lua_log('attempt_start_pipeline_helper_async: attached helper exited success=' .. tostring(success) .. ' detail=' .. tostring(err or _describe_subprocess_result(res)))
+        end)
+        ok = ok_async and true or false
+        _lua_log('attempt_start_pipeline_helper_async: async attached spawn ok=' .. tostring(ok) .. ' err=' .. tostring(async_err or ''))
     end
     
     if not ok then

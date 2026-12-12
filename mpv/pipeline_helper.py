@@ -693,6 +693,9 @@ def _proxy_googlevideo_url(url: str, headers: Dict[str, Any]) -> str:
     return f"{base}/{token}"
 
 
+_GOOGLEVIDEO_WAIT_SECONDS = 4.0
+
+
 def _wait_for_googlevideo_url(
     url: str,
     headers: Dict[str, Any],
@@ -717,7 +720,7 @@ def _wait_for_googlevideo_url(
     while True:
         try:
             request = urllib.request.Request(url, headers=attempt_headers)
-            with urllib.request.urlopen(request, timeout=5) as response:
+            with urllib.request.urlopen(request, timeout=max(0.5, min(3.0, deadline - time.time()))) as response:
                 response.read(8)
             return True
         except urllib.error.HTTPError as exc:
@@ -761,10 +764,27 @@ def _load_resolved_playback(payload: Dict[str, Any]) -> bool:
         _write_page_url_file(page_url)
     wait_urls = [candidate for candidate in (play_url, audio_url) if _needs_googlevideo_wait(candidate)]
     if wait_urls:
+        # Probe video and audio URLs in parallel with one shared, short deadline
+        # (sequential 8 s waits made a play sit for up to 16 s before loadfile).
         started = time.time()
-        ready = True
-        for candidate in wait_urls:
-            ready = _wait_for_googlevideo_url(candidate, headers) and ready
+        results: Dict[int, bool] = {}
+
+        def _probe(idx: int, candidate: str) -> None:
+            t0 = time.time()
+            results[idx] = _wait_for_googlevideo_url(candidate, headers, timeout=_GOOGLEVIDEO_WAIT_SECONDS)
+            _append_helper_log(
+                f"[ytdlp-resolve] url-ready #{idx} ok={results[idx]} in {time.time() - t0:.2f}s"
+            )
+
+        probes = [
+            threading.Thread(target=_probe, args=(i, c), daemon=True, name=f"gv-ready-{i}")
+            for i, c in enumerate(wait_urls)
+        ]
+        for th in probes:
+            th.start()
+        for th in probes:
+            th.join(max(0.0, _GOOGLEVIDEO_WAIT_SECONDS + 6.0 - (time.time() - started)))
+        ready = all(results.get(i, False) for i in range(len(wait_urls)))
         _append_helper_log(
             f"[ytdlp-resolve] url-ready ok={ready} waited={time.time() - started:.2f}s"
         )
@@ -1469,7 +1489,11 @@ def _run_op(op: str, data: Any) -> Dict[str, Any]:
             resolve_kwargs: Dict[str, Any] = {"timeout_seconds": 30}
             if format_selector:
                 resolve_kwargs["format"] = format_selector
+            _t_resolve = time.time()
             payload = resolve(url, **resolve_kwargs)
+            _append_helper_log(
+                f"[ytdlp-resolve] yt-dlp extract took {time.time() - _t_resolve:.2f}s ok={isinstance(payload, dict)}"
+            )
             if not isinstance(payload, dict) or not str(payload.get("url") or "").strip():
                 return {
                     "success": False,
