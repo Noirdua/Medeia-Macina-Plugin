@@ -3025,7 +3025,7 @@ local function _start_screenshot_store_save(store, out_path, tags)
     local tag_suffix = (#tag_list > 0) and (' | tags: ' .. tostring(#tag_list)) or ''
     if #tag_list > 0 then
         local tag_string = table.concat(tag_list, ',')
-        cmd = cmd .. ' | tag -add ' .. quote_pipeline_arg(tag_string)
+        cmd = cmd .. ' | metadata -add -tag ' .. quote_pipeline_arg(tag_string)
     end
 
     local queue_target = is_named_store and ('store ' .. store) or 'folder'
@@ -6864,20 +6864,20 @@ local function _start_trim_with_range(range)
         _lua_log('trim: building store file pipeline (original from store)')
         if selected_store then
             pipeline_cmd =
-                'tag -get -emit -store ' .. quote_pipeline_arg(store_hash.store) ..
+                'metadata -get -emit -store ' .. quote_pipeline_arg(store_hash.store) ..
                 ' -query ' .. quote_pipeline_arg('hash:' .. store_hash.hash) ..
                 ' | file -add -plugin hydrusnetwork -instance ' .. quote_pipeline_arg(selected_store) ..
-                ' ' .. quote_pipeline_arg(output_path) ..
-                ' | add-relationship -store "' .. selected_store .. '"' ..
-                ' -to-hash ' .. quote_pipeline_arg(store_hash.hash)
+                ' -path ' .. quote_pipeline_arg((tostring(output_path):gsub('\\', '/'))) ..
+                ' | metadata -relationship -add -instance ' .. quote_pipeline_arg(selected_store) ..
+                ' -king ' .. quote_pipeline_arg(store_hash.hash)
         else
             pipeline_cmd =
-                'tag -get -emit -store ' .. quote_pipeline_arg(store_hash.store) ..
+                'metadata -get -emit -store ' .. quote_pipeline_arg(store_hash.store) ..
                 ' -query ' .. quote_pipeline_arg('hash:' .. store_hash.hash) ..
                 ' | file -add -plugin hydrusnetwork -instance ' .. quote_pipeline_arg(store_hash.store) ..
-                ' ' .. quote_pipeline_arg(output_path) ..
-                ' | add-relationship -store "' .. store_hash.store .. '"' ..
-                ' -to-hash ' .. quote_pipeline_arg(store_hash.hash)
+                ' -path ' .. quote_pipeline_arg((tostring(output_path):gsub('\\', '/'))) ..
+                ' | metadata -relationship -add -instance ' .. quote_pipeline_arg(store_hash.store) ..
+                ' -king ' .. quote_pipeline_arg(store_hash.hash)
         end
     else
         -- Local file: save to selected store if available
@@ -6886,7 +6886,7 @@ local function _start_trim_with_range(range)
             _lua_log('trim: building file -add command to selected_store=' .. selected_store)
             -- Don't add title if empty - the file path will be used as title by default
             pipeline_cmd = 'file -add -plugin hydrusnetwork -instance ' .. quote_pipeline_arg(selected_store) ..
-                ' ' .. quote_pipeline_arg(output_path)
+                ' -path ' .. quote_pipeline_arg((tostring(output_path):gsub('\\', '/')))
             _lua_log('trim: pipeline_cmd=' .. pipeline_cmd)
         else
             mp.osd_message('Trim complete: ' .. output_path, 5)
