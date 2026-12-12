@@ -4,7 +4,7 @@ local msg = require 'mp.msg'
 
 local M = {}
 
-    local MEDEIA_LUA_VERSION = '2026-12-11.1'
+    local MEDEIA_LUA_VERSION = '2026-12-11.2'
 local MEDEIA_HELPER_MIN_VERSION = '2026-03-23.1'
 
 -- Expose a tiny breadcrumb for debugging which script version is loaded.
@@ -531,7 +531,8 @@ opts = {
     -- Detached one-shot processes keep running after mpv exits and report back
     -- over mpv IPC. With oneshot_detach=no the process is tied to mpv and the
     -- result (including stderr) is shown by this script.
-    oneshot_detach = true,
+    oneshot_detach = false,
+    oneshot_timeout = 180,
     -- Video output fallback: "auto" (use mpv.conf), "quality" (gpu-next) or
     -- "compat" (gpu). Toggle at runtime with Alt+V or script-message medeia-vo-cycle.
     vo_mode = "auto"
@@ -5689,15 +5690,25 @@ function M._run_pipeline_oneshot(pipeline_cmd, metadata, queue_label, failure_pr
     failure_prefix = tostring(failure_prefix or 'Command failed')
     queue_label = tostring(queue_label or 'oneshot')
 
-    local detach = true
+    -- Default: attached (non-detached) subprocess. mpv then owns the child's
+    -- pipes (no NUL handles that look like a terminal), sees its exit code and
+    -- can abort it on timeout. oneshot_detach=yes keeps the old fire-and-forget
+    -- launch (the overlay is then cleared by the CLI's completed event or by
+    -- the timeout below).
+    local detach = false
     do
         local v = opts and opts.oneshot_detach
         if type(v) == 'string' then
             v = v:lower()
-            detach = not (v == 'no' or v == 'false' or v == '0' or v == 'off')
+            detach = (v == 'yes' or v == 'true' or v == '1' or v == 'on')
         elseif v ~= nil then
             detach = v and true or false
         end
+    end
+
+    local timeout_s = tonumber(opts and opts.oneshot_timeout) or 180
+    if timeout_s < 5 then
+        timeout_s = 5
     end
 
     local cli_metadata = {}
@@ -5709,6 +5720,7 @@ function M._run_pipeline_oneshot(pipeline_cmd, metadata, queue_label, failure_pr
         -- Attached: this script reports the result, so the CLI must not also OSD.
         cli_metadata.mpv_notify = nil
     end
+    local ui_title = _pipeline_progress_ui.kind_title(cli_metadata.kind)
 
     ensure_mpv_ipc_server()
     local args, build_err = M._build_pipeline_cli_args(pipeline_cmd, nil, cli_metadata)
@@ -5718,7 +5730,7 @@ function M._run_pipeline_oneshot(pipeline_cmd, metadata, queue_label, failure_pr
         return false
     end
 
-    _lua_log(queue_label .. ': one-shot argv python=' .. tostring(args[1]) .. ' script=' .. tostring(args[2]) .. ' detach=' .. tostring(detach))
+    _lua_log(queue_label .. ': one-shot argv python=' .. tostring(args[1]) .. ' script=' .. tostring(args[2]) .. ' detach=' .. tostring(detach) .. ' timeout=' .. tostring(timeout_s))
     local started_text = trim(tostring(queued_message or ''))
     started_text = started_text:gsub('^Queued in REPL', 'Started without REPL')
     if started_text == '' then
@@ -5726,17 +5738,61 @@ function M._run_pipeline_oneshot(pipeline_cmd, metadata, queue_label, failure_pr
     end
     mp.osd_message(started_text, 3)
 
+    local finished = false
+    local abort_handle = nil
+    local timer = nil
+    local failure_text = trim(tostring(notify and notify.failure_text or ''))
+    if failure_text == '' then
+        failure_text = failure_prefix
+    end
+
+    -- Single exit path: always clears the overlay and tells the user what happened.
+    local function finish(success, detail)
+        if finished then
+            return
+        end
+        finished = true
+        if timer then
+            pcall(function() timer:kill() end)
+        end
+        if success then
+            local text = notify and trim(tostring(notify.success_text or '')) or ''
+            mp.osd_message(text ~= '' and text or 'Command completed', 3.5)
+            _pipeline_progress_ui.schedule_hide(2.5)
+            return
+        end
+        local log_name = M._latest_oneshot_log()
+        local msg = failure_text .. ': ' .. tostring(detail or 'failed')
+        if not msg:find('Log/medeia-oneshot', 1, true) then
+            msg = msg .. ' (see ' .. (log_name ~= '' and ('Log/' .. log_name) or 'Log/medeia-oneshot-*.log') .. ')'
+        end
+        mp.osd_message(msg, 8)
+        _pipeline_progress_ui.update(ui_title, ui_title .. ' failed', msg)
+        _pipeline_progress_ui.schedule_hide(8)
+    end
+
+    timer = mp.add_timeout(timeout_s, function()
+        if finished then
+            return
+        end
+        _lua_log(queue_label .. ': one-shot timed out after ' .. tostring(timeout_s) .. 's')
+        if abort_handle ~= nil then
+            pcall(mp.abort_async_command, abort_handle)
+        end
+        finish(false, 'timed out after ' .. tostring(math.floor(timeout_s)) .. 's')
+    end)
+
     if detach then
         local ok, result, detail = _run_subprocess_command({ name = 'subprocess', args = args, detach = true })
         if not ok then
             _lua_log(queue_label .. ': one-shot spawn failed ' .. tostring(detail))
-            mp.osd_message(failure_prefix .. ': could not start ' .. tostring(args[1]) .. ' (' .. tostring(detail) .. ')', 6)
+            finish(false, 'could not start ' .. tostring(args[1]) .. ' (' .. tostring(detail) .. ')')
             return false
         end
         return true
     end
 
-    mp.command_native_async({
+    abort_handle = mp.command_native_async({
         name = 'subprocess',
         args = args,
         playback_only = false,
@@ -5745,21 +5801,37 @@ function M._run_pipeline_oneshot(pipeline_cmd, metadata, queue_label, failure_pr
     }, function(success, result, err)
         local status = type(result) == 'table' and tonumber(result.status) or nil
         local proc_err = type(result) == 'table' and trim(tostring(result.error_string or '')) or ''
+        _lua_log(queue_label .. ': one-shot exit ' .. _describe_subprocess_result(result))
         if success and status == 0 and proc_err == '' then
-            _lua_log(queue_label .. ': one-shot completed')
-            local text = notify and trim(tostring(notify.success_text or '')) or ''
-            mp.osd_message(text ~= '' and text or 'Command completed', 3.5)
+            finish(true)
             return
         end
         local stderr = type(result) == 'table' and trim(tostring(result.stderr or '')) or ''
         local stdout = type(result) == 'table' and trim(tostring(result.stdout or '')) or ''
         local last = stderr:match('([^\r\n]+)%s*$') or stdout:match('([^\r\n]+)%s*$') or ''
         local detail = last ~= '' and last or (proc_err ~= '' and proc_err or tostring(err or ('exit ' .. tostring(status))))
-        _lua_log(queue_label .. ': one-shot failed ' .. _describe_subprocess_result(result))
-        local prefix = notify and trim(tostring(notify.failure_text or '')) or ''
-        mp.osd_message((prefix ~= '' and prefix or failure_prefix) .. ': ' .. detail, 6)
+        finish(false, detail)
     end)
     return true
+end
+
+-- Newest Log/medeia-oneshot-*.log name (the CLI writes one per run), or ''.
+function M._latest_oneshot_log()
+    local repo_root = _detect_repo_root()
+    if repo_root == '' then
+        return ''
+    end
+    local ok, files = pcall(utils.readdir, utils.join_path(repo_root, 'Log'), 'files')
+    if not ok or type(files) ~= 'table' then
+        return ''
+    end
+    local newest = ''
+    for _, name in ipairs(files) do
+        if name:match('^medeia%-oneshot%-.*%.log$') and name > newest then
+            newest = name
+        end
+    end
+    return newest
 end
 
 function M._run_pipeline_cli_detached(pipeline_cmd, seeds)
