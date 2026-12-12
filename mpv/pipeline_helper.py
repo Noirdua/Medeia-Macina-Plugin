@@ -783,11 +783,21 @@ def _wait_for_googlevideo_url(
         time.sleep(0.3)
 
 
-def _load_resolved_playback(payload: Dict[str, Any]) -> bool:
+def _load_resolved_playback(
+    payload: Dict[str, Any],
+    start: Optional[float] = None,
+    append: bool = False,
+) -> bool:
+    """Load a resolved stream. start (seconds) seeks on open; append queues instead of replacing."""
     play_url = str(payload.get("url") or "").strip()
     if not play_url:
         return False
     opts: Dict[str, str] = {"ytdl": "no"}
+    try:
+        if start is not None and float(start) > 0:
+            opts["start"] = str(int(float(start)) if float(start).is_integer() else float(start))
+    except (TypeError, ValueError):
+        pass
     title = str(payload.get("title") or "").strip()
     if title:
         opts["force-media-title"] = title
@@ -839,9 +849,13 @@ def _load_resolved_playback(payload: Dict[str, Any]) -> bool:
         _append_helper_log(
             f"[ytdlp-resolve] url-ready ok={ready} waited={time.time() - started:.2f}s"
         )
-    _helper_send(["set_property", "pause", "no"], "unpause")
-    ok = _helper_send(["loadfile", play_url, "replace", 0, opts], "ytdlp-loadfile")
-    _append_helper_log(f"[ytdlp-resolve] loadfile ok={ok} ytdl=no title={title}")
+    if not append:
+        _helper_send(["set_property", "pause", "no"], "unpause")
+    flag = "append-play" if append else "replace"
+    ok = _helper_send(["loadfile", play_url, flag, 0, opts], "ytdlp-loadfile")
+    _append_helper_log(
+        f"[ytdlp-resolve] loadfile ok={ok} flag={flag} ytdl=no title={title} start={opts.get('start', '-')}"
+    )
     return ok
 
 
@@ -1513,8 +1527,16 @@ def _run_op(op: str, data: Any) -> Dict[str, Any]:
         try:
             url = ""
             format_selector = ""
+            start_at: Optional[float] = None
+            append_mode = False
             if isinstance(data, dict):
                 url = str(data.get("url") or "").strip()
+                append_mode = bool(data.get("append"))
+                try:
+                    if data.get("start") is not None:
+                        start_at = float(data.get("start"))
+                except (TypeError, ValueError):
+                    start_at = None
                 format_selector = str(
                     data.get("format") or data.get("format_selector") or ""
                 ).strip()
@@ -1557,7 +1579,7 @@ def _run_op(op: str, data: Any) -> Dict[str, Any]:
             _append_helper_log(
                 f"[ytdlp-resolve] ok title={title} format={format_selector or 'default'}"
             )
-            loaded = _load_resolved_playback(payload)
+            loaded = _load_resolved_playback(payload, start=start_at, append=append_mode)
             return {
                 "success": bool(loaded),
                 "stdout": "",
