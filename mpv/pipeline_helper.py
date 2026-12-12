@@ -20,7 +20,7 @@ This helper is intentionally minimal: one request at a time, last-write-wins.
 
 from __future__ import annotations
 
-MEDEIA_MPV_HELPER_VERSION = "2026-12-11.1"
+MEDEIA_MPV_HELPER_VERSION = "2026-12-11.2"
 
 import argparse
 import json
