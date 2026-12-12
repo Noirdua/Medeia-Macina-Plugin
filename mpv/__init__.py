@@ -26,6 +26,7 @@ class Mpv(Plugin):
     )
     CONFIG_HELP = (
         "Requires mpv on PATH. Use .mpv to control playback; Load URL in the player uses yt-dlp for YouTube.",
+        "Other apps: point them at mpv/launch.py instead of mpv. Works on Windows and Linux. mm does not need to be running.",
         "Idle splash: @N on Splash image, or .config -upload mpv splash.png",
     )
 
