@@ -236,6 +236,57 @@ def _append_prefixed_log_lines(prefix: str, text: Any, *, max_lines: int = 40) -
             break
 
 
+def _start_core_freeze_watch(ipc_path: str, stop_event: threading.Event) -> threading.Thread:
+    """Log when mpv's core stops answering IPC, and for how long (diagnostics only).
+
+    A frozen core (e.g. blocked re-creating the VO/window) queues IPC requests
+    without replying; the host then reports "mpv busy". This writes
+    "[watch] mpv core NOT answering since ..." / "... answered again after Xs"
+    to the helper log so a bug report shows the exact freeze window.
+    """
+
+    def _loop() -> None:
+        client = MPVIPCClient(socket_path=ipc_path, timeout=1.5, silent=True)
+        frozen_since: Optional[float] = None
+        rid = 880000
+        while not stop_event.wait(2.0):
+            try:
+                if client.sock is None and not client.connect():
+                    continue
+                rid = rid + 1 if rid < 889999 else 880000
+                t0 = time.time()
+                resp = client.send_command({"command": ["get_property", "pid"], "request_id": rid})
+                if resp is None:
+                    client.disconnect()
+                    if frozen_since is None:
+                        frozen_since = t0
+                        _append_helper_log(
+                            "[watch] mpv core NOT answering since "
+                            + time.strftime("%H:%M:%S", time.localtime(t0))
+                        )
+                    continue
+                if frozen_since is not None:
+                    _append_helper_log(
+                        f"[watch] mpv core answered again after {time.time() - frozen_since:.1f}s"
+                    )
+                    frozen_since = None
+                elif time.time() - t0 > 0.5:
+                    _append_helper_log(f"[watch] slow mpv IPC reply {time.time() - t0:.2f}s")
+            except Exception:
+                try:
+                    client.disconnect()
+                except Exception:
+                    pass
+        try:
+            client.disconnect()
+        except Exception:
+            pass
+
+    thread = threading.Thread(target=_loop, name="mpv-core-freeze-watch", daemon=True)
+    thread.start()
+    return thread
+
+
 def _start_ready_heartbeat(
     ipc_path: str,
     stop_event: threading.Event,
@@ -2475,6 +2526,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             "[helper] Windows single-client IPC mode; polling request property on shared connection"
         )
     else:
+        try:
+            _start_core_freeze_watch(str(args.ipc), stop_event)
+        except Exception:
+            pass
         _start_ready_heartbeat(
             str(args.ipc),
             stop_event,
