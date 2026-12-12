@@ -406,6 +406,9 @@ def _windows_kill_pids(pids: List[int]) -> None:
             continue
 
 
+CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+
+
 class MPVIPCError(Exception):
     """Raised when MPV IPC communication fails."""
 
@@ -461,6 +464,66 @@ class MPV:
             return self.has_process_owner()
         finally:
             client.disconnect()
+
+    def probe(self, timeout: float = 2.0) -> Dict[str, Any]:
+        """Health check that tells a dead/stuck pipe apart from a working mpv.
+
+        Returns {"state": "ok", "pid": <mpv pid>} when mpv answers IPC,
+        {"state": "absent"} when nothing is listening, or
+        {"state": "unresponsive", "detail": ...} when the pipe accepts a
+        connection but mpv never answers (e.g. mpv is stuck shutting down after
+        its window closed, or the pipe is held by a hung process).
+        """
+        client = MPVIPCClient(socket_path=self.ipc_path, timeout=max(0.2, float(timeout)), silent=True)
+        try:
+            if not client.connect():
+                return {"state": "absent"}
+            resp = client.send_command({"command": ["get_property", "pid"], "request_id": 424242})
+            if resp is None:
+                return {"state": "unresponsive", "detail": "connected but no reply within %.1fs" % timeout}
+            return {"state": "ok", "pid": resp.get("data")}
+        except Exception as exc:
+            return {"state": "unresponsive", "detail": "%s: %s" % (type(exc).__name__, exc)}
+        finally:
+            client.disconnect()
+
+    def owner_pids(self) -> List[int]:
+        """PIDs of mpv processes started with this IPC path (Windows only; [] elsewhere)."""
+        if platform.system() != "Windows":
+            return []
+        try:
+            return _windows_list_mpv_pids(str(self.ipc_path))
+        except Exception:
+            return []
+
+    def kill_owners(self, extra_pids: Optional[List[int]] = None) -> List[int]:
+        """Force-kill every mpv bound to this IPC path (plus extra_pids), with their child trees.
+
+        Used to recover from a stuck/zombie mpv that keeps the pipe name but no
+        longer answers. Returns the PIDs it tried to kill.
+        """
+        pids: List[int] = []
+        for pid in list(self.owner_pids()) + [int(p) for p in (extra_pids or []) if p]:
+            if pid > 0 and pid != os.getpid() and pid not in pids:
+                pids.append(pid)
+        for pid in pids:
+            try:
+                if platform.system() == "Windows":
+                    subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/T", "/F"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5,
+                        **_windows_hidden_subprocess_kwargs(),
+                    )
+                else:
+                    import signal
+
+                    os.kill(pid, signal.SIGKILL)
+            except Exception as exc:
+                debug(f"kill mpv pid={pid} failed: {exc}")
+        return pids
 
     def has_process_owner(self) -> bool:
         if platform.system() != "Windows":
@@ -821,8 +884,16 @@ class MPV:
         ytdl_raw_options: Optional[str] = None,
         http_header_fields: Optional[str] = None,
         detached: bool = True,
+        breakaway_from_job: Optional[bool] = None,
     ) -> Optional[subprocess.Popen]:
-        """Start mpv and return the Popen (callers may log pid/argv/exit code)."""
+        """Start mpv and return the Popen (callers may log pid/argv/exit code).
+
+        On Windows a detached mpv also asks to break away from the caller's job
+        object (CREATE_BREAKAWAY_FROM_JOB). A browser native-messaging host can
+        run inside a kill-on-close job; without breakaway, mpv dies the moment
+        the host exits (popup closed). If the job forbids breakaway the start is
+        retried without it. self.last_start records what happened.
+        """
         # uosc reads its config from "~~/script-opts/uosc.conf".
         # With --no-config, mpv makes ~~ expand to an empty string, so uosc can't load.
         # Instead, point mpv at a repo-controlled config directory.
@@ -920,6 +991,25 @@ class MPV:
             )
 
         debug("Starting MPV")
+        self.last_start = {"breakaway": False, "breakaway_error": None}
+        if breakaway_from_job is None:
+            breakaway_from_job = bool(detached)
+        if platform.system() == "Windows" and breakaway_from_job:
+            bk = dict(kwargs)
+            bk["creationflags"] = int(kwargs.get("creationflags", 0)) | CREATE_BREAKAWAY_FROM_JOB
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    **bk,
+                )
+                self.last_start["breakaway"] = True
+                return proc
+            except OSError as exc:  # job does not allow breakaway (ERROR_ACCESS_DENIED)
+                self.last_start["breakaway_error"] = str(exc)
+                debug(f"mpv breakaway-from-job refused ({exc}); starting inside the job")
         return subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
