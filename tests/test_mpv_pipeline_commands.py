@@ -89,3 +89,10 @@ def test_current_syntax_is_known(command: str) -> None:
 def test_old_tag_command_is_unknown() -> None:
     result = _run('tag -add "test"')
     assert "Unknown command: tag" in (result.stdout + result.stderr)
+
+
+def test_mpv_start_returns_the_popen() -> None:
+    src = (ROOT / "mpv" / "mpv_ipc.py").read_text(encoding="utf-8")
+    start = src[src.index("    def start("):src.index("def get_ipc_pipe_path")]
+    assert "-> Optional[subprocess.Popen]" in start
+    assert "return subprocess.Popen(" in start

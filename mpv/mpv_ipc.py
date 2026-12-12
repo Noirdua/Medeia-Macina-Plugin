@@ -821,7 +821,8 @@ class MPV:
         ytdl_raw_options: Optional[str] = None,
         http_header_fields: Optional[str] = None,
         detached: bool = True,
-    ) -> None:
+    ) -> Optional[subprocess.Popen]:
+        """Start mpv and return the Popen (callers may log pid/argv/exit code)."""
         # uosc reads its config from "~~/script-opts/uosc.conf".
         # With --no-config, mpv makes ~~ expand to an empty string, so uosc can't load.
         # Instead, point mpv at a repo-controlled config directory.
@@ -919,7 +920,7 @@ class MPV:
             )
 
         debug("Starting MPV")
-        subprocess.Popen(
+        return subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

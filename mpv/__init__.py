@@ -12,7 +12,7 @@ __all__ = [
 
 class Mpv(Plugin):
     PLUGIN_NAME = "mpv"
-    PLUGIN_VERSION = "2026-12-11.2"
+    PLUGIN_VERSION = "2026-12-11.3"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Play media in mpv with Medeia Lua UI, playlists, and pipeline helper."
     PLUGIN_ALIASES = (".mpv", ".pipe")
