@@ -16,7 +16,7 @@ from plugins.alldebrid.api import AllDebridClient, parse_magnet_or_hash, is_torr
 from PluginCore.base import Plugin, SearchResult
 from SYS.plugin_helpers import TablePluginMixin
 from SYS.item_accessors import get_field as _extract_value
-from SYS.utils import sanitize_filename, unique_path
+from SYS.utils import filename_from_content_disposition, filename_from_url, sanitize_filename, unique_path
 from SYS.logger import log
 from SYS.models import DownloadError, PipeObject
 
@@ -958,19 +958,59 @@ class AllDebrid(TablePluginMixin, Plugin):
                         pipe_progress = None
                     try:
                         from API.HTTP import HTTPClient
-
-                        fname = suggested_name or sanitize_filename(Path(urlparse(unlocked_url).path).name)
-                        if not fname:
-                            fname = "download"
-                        if not Path(fname).suffix:
-                            fname = f"{fname}.bin"
                         from SYS.utils import reserve_download_path
 
-                        dest = reserve_download_path(output_dir, fname)
-                        part = dest.with_name(dest.name + ".part")
+                        content_type_exts = {
+                            "application/pdf": ".pdf",
+                            "application/epub+zip": ".epub",
+                            "application/x-mobipocket-ebook": ".mobi",
+                            "image/jpeg": ".jpg",
+                            "image/png": ".png",
+                            "image/webp": ".webp",
+                            "image/gif": ".gif",
+                            "audio/mpeg": ".mp3",
+                            "audio/flac": ".flac",
+                            "audio/ogg": ".ogg",
+                            "audio/mp4": ".m4a",
+                            "video/mp4": ".mp4",
+                            "video/x-matroska": ".mkv",
+                            "video/webm": ".webm",
+                            "application/zip": ".zip",
+                            "application/x-7z-compressed": ".7z",
+                            "application/x-rar-compressed": ".rar",
+                            "text/plain": ".txt",
+                        }
+
+                        base_name = suggested_name or filename_from_url(unlocked_url)
+                        base_name = sanitize_filename(base_name) if base_name else ""
+                        dest: Optional[Path] = None
                         with HTTPClient(timeout=30.0) as client:
                             with client._request_stream("GET", unlocked_url, follow_redirects=True) as resp:
                                 resp.raise_for_status()
+                                raw_header_name = filename_from_content_disposition(
+                                    resp.headers.get("content-disposition", "")
+                                )
+                                header_name = sanitize_filename(raw_header_name) if raw_header_name else ""
+                                fname = base_name
+                                if header_name and (
+                                    Path(header_name).suffix or not Path(fname or "").suffix
+                                ):
+                                    fname = header_name
+                                if not fname:
+                                    fname = "download"
+                                if not Path(fname).suffix:
+                                    content_type = (
+                                        str(resp.headers.get("content-type", "") or "")
+                                        .split(";", 1)[0]
+                                        .strip()
+                                        .lower()
+                                    )
+                                    if content_type in content_type_exts:
+                                        fname = f"{fname}{content_type_exts[content_type]}"
+                                    else:
+                                        fname = f"{fname}.bin"
+                                dest = reserve_download_path(output_dir, fname)
+                                part = dest.with_name(dest.name + ".part")
                                 total = None
                                 try:
                                     header_len = resp.headers.get("content-length")
@@ -1085,10 +1125,11 @@ class AllDebrid(TablePluginMixin, Plugin):
                 log(f"[alldebrid] no unlocked link; refusing to download raw hoster URL {target}", file=sys.stderr)
                 return None
 
-            # Prefer filename from unlocked URL path.
+            # Prefer filename from unlocked URL path when it has an extension or the title has none.
             try:
-                unlocked_name = sanitize_filename(Path(urlparse(unlocked_url).path).name)
-                if unlocked_name:
+                raw_unlocked_name = filename_from_url(unlocked_url)
+                unlocked_name = sanitize_filename(raw_unlocked_name) if raw_unlocked_name else ""
+                if unlocked_name and (Path(unlocked_name).suffix or not suggested_name):
                     suggested_name = unlocked_name
             except Exception:
                 pass
@@ -1146,7 +1187,7 @@ class AllDebrid(TablePluginMixin, Plugin):
                 parsed_url = None
             if parsed_url and parsed_url.path:
                 try:
-                    fallback_name = Path(parsed_url.path).stem
+                    fallback_name = Path(parsed_url.path).name or None
                 except Exception:
                     fallback_name = None
             title = fallback_name or "alldebrid"
