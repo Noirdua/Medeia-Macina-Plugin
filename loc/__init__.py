@@ -1,31 +1,102 @@
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from API.HTTP import download_direct_file
 from plugins.loc.api import LOCClient
 from PluginCore.base import Plugin, SearchResult
 from SYS.cli_syntax import get_free_text, parse_query
 from SYS.logger import log
+from SYS.utils import sanitize_filename
+
+_COLLECTION_ALIASES = {
+    "chroniclingamerica": "chronicling-america",
+    "chronicling-america": "chronicling-america",
+    "chronicling_america": "chronicling-america",
+    "newspapers": "chronicling-america",
+    "newspaper": "chronicling-america",
+    "catalog": "",
+    "loc": "",
+    "all": "",
+}
+_API_PARAMS = {"fa", "dates", "sb", "st", "op", "or"}
+_INTERNAL_FIELDS = {"instance", "all", "plugin", "view", "limit", "q", "collection"}
+
+
+def _abs_url(value: Any) -> str:
+    text = str(value or "").strip()
+    if text.startswith("//"):
+        return "https:" + text
+    return text
+
+
+def _joined(value: Any) -> str:
+    if isinstance(value, list):
+        return ", ".join(str(part).strip() for part in value if str(part or "").strip())
+    return str(value or "").strip()
+
+
+def _file_url(item: Dict[str, Any]) -> str:
+    resources = item.get("resources")
+    if not isinstance(resources, list):
+        return ""
+    for resource in resources:
+        if not isinstance(resource, dict):
+            continue
+        for key in ("pdf", "mp3", "audio", "video", "download"):
+            url = _abs_url(resource.get(key))
+            if url.startswith(("http://", "https://")):
+                return url
+    return ""
+
+
+def _media_kind(item: Dict[str, Any]) -> str:
+    formats = item.get("original_format")
+    text = _joined(formats).lower()
+    if "book" in text:
+        return "book"
+    if "newspaper" in text:
+        return "newspaper"
+    if "audio" in text or "sound" in text:
+        return "audio"
+    if "photo" in text or "image" in text:
+        return "image"
+    if "film" in text or "video" in text or "moving" in text:
+        return "video"
+    return "document"
+
+
+def _collection_slug(value: Any) -> str:
+    text = str(value or "").strip().lower().replace(" ", "-")
+    if not text:
+        return ""
+    if text in _COLLECTION_ALIASES:
+        return _COLLECTION_ALIASES[text]
+    return text
 
 
 class LOC(Plugin):
-    """LoC search provider.
+    """Library of Congress search.
 
-    Currently implements Chronicling America collection search via the LoC JSON API.
+    Catalog items and Chronicling America share one JSON API. The default
+    query hits site search so books are not dropped by the newspaper collection.
+    ``collection:chronicling-america`` still scopes to that collection.
     """
 
     PLUGIN_NAME = "loc"
-    PLUGIN_VERSION = "1.0.0"
+    PLUGIN_VERSION = "1.1.0"
     PLUGIN_AUTHOR = "Medeia"
-    PLUGIN_DESCRIPTION = "Library of Congress / Chronicling America search."
-    SUPPORTED_CMDLETS = frozenset({"search-file"})
+    PLUGIN_DESCRIPTION = "Library of Congress catalog and Chronicling America search."
+    PLUGIN_ALIASES = ("libraryofcongress", "chroniclingamerica", "chronicling-america")
+    SUPPORTED_CMDLETS = frozenset({"search-file", "download-file"})
+    URL_DOMAINS = ["www.loc.gov", "loc.gov"]
+    URL = URL_DOMAINS
 
     @property
     def preserve_order(self) -> bool:
         return True
-
-    URL_DOMAINS = ["www.loc.gov"]
-    URL = URL_DOMAINS
 
     def validate(self) -> bool:
         return True
@@ -34,120 +105,163 @@ class LOC(Plugin):
         self,
         query: str,
         limit: int = 50,
-        filters: Optional[Dict[str,
-                               Any]] = None,
+        filters: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> List[SearchResult]:
         _ = kwargs
         parsed = parse_query(query or "")
         text = get_free_text(parsed).strip()
-        fields = parsed.get("fields",
-                            {}) if isinstance(parsed,
-                                              dict) else {}
+        fields = parsed.get("fields", {}) if isinstance(parsed, dict) else {}
+        if not isinstance(fields, dict):
+            fields = {}
 
-        # Allow explicit q: override.
         q = str(fields.get("q") or text or "").strip()
         if not q:
             return []
 
-        # Pass through any extra filters supported by the LoC API.
-        extra: Dict[str,
-                    Any] = {}
-        if isinstance(filters, dict):
-            extra.update(filters)
-        if isinstance(fields, dict):
-            for k, v in fields.items():
-                if k == "q":
+        extra: Dict[str, Any] = {}
+        collection = ""
+        for source in (filters, fields):
+            if not isinstance(source, dict):
+                continue
+            for key, value in source.items():
+                name = str(key or "").strip().lower()
+                if name in _INTERNAL_FIELDS or value is None:
+                    if name == "collection":
+                        collection = _collection_slug(value)
                     continue
-                extra[str(k)] = v
+                if name in _API_PARAMS:
+                    extra[name] = value
+                elif name not in {"q"}:
+                    q = f"{q} {name}:{value}".strip()
+        if not collection and isinstance(filters, dict):
+            collection = _collection_slug(filters.get("collection"))
 
         client = LOCClient()
-
         results: List[SearchResult] = []
         start = 1
         page_size = 25
         try:
-            if limit and limit > 0:
-                page_size = max(1, min(int(limit), 50))
+            wanted = max(1, int(limit or 25))
+        except (TypeError, ValueError):
+            wanted = 25
+        page_size = max(1, min(wanted, 50))
 
-            while len(results) < max(0, int(limit)):
-                payload = client.search_chronicling_america(
+        try:
+            while len(results) < wanted:
+                payload = self._search_payload(
+                    client,
                     q,
+                    collection=collection,
                     start=start,
                     count=page_size,
-                    extra_params=extra
+                    extra=extra,
                 )
-                items = payload.get("results")
+                items = payload.get("results") if isinstance(payload, dict) else payload
                 if not isinstance(items, list) or not items:
                     break
-
-                for it in items:
-                    if not isinstance(it, dict):
+                for item in items:
+                    if not isinstance(item, dict):
                         continue
-
-                    title = str(it.get("title") or "").strip() or "(untitled)"
-                    date = str(it.get("date") or "").strip()
-                    url = str(it.get("url") or "").strip()
-                    aka = it.get("aka")
-                    if (not url) and isinstance(aka, list) and aka:
-                        url = str(aka[0] or "").strip()
-
-                    formats = it.get("online_format")
-                    if isinstance(formats, list):
-                        fmt_text = ", ".join([str(x) for x in formats if x])
-                    else:
-                        fmt_text = str(formats or "").strip()
-
-                    partof = it.get("partof")
-                    if isinstance(partof, list) and partof:
-                        source = str(partof[-1] or "").strip()
-                    else:
-                        source = "Chronicling America"
-
-                    detail_parts = []
-                    if date:
-                        detail_parts.append(date)
-                    if source:
-                        detail_parts.append(source)
-                    detail = " — ".join(detail_parts)
-
-                    annotations: List[str] = []
-                    if date:
-                        annotations.append(date)
-                    if fmt_text:
-                        annotations.append(fmt_text)
-
-                    results.append(
-                        SearchResult(
-                            table="loc",
-                            title=title,
-                            path=url or title,
-                            detail=detail,
-                            annotations=annotations,
-                            media_kind="document",
-                            columns=[
-                                ("Title",
-                                 title),
-                                ("Date",
-                                 date),
-                                ("Format",
-                                 fmt_text),
-                                ("URL",
-                                 url),
-                            ],
-                            full_metadata=it,
-                        )
-                    )
-                    if len(results) >= int(limit):
+                    row = self._result_from_item(item)
+                    if row is None:
+                        continue
+                    results.append(row)
+                    if len(results) >= wanted:
                         break
-
-                # LoC API pagination uses sp (1-based start index).
                 if len(items) < page_size:
                     break
                 start += len(items)
-
         except Exception as exc:
-            log(f"[loc] search failed: {exc}")
-            return []
-
+            log(f"[loc] search failed: {exc}", file=sys.stderr)
+            return results
         return results
+
+    def download(self, result: SearchResult, output_dir: Path) -> Optional[Path]:
+        meta = getattr(result, "full_metadata", None)
+        url = ""
+        if isinstance(meta, dict):
+            url = _abs_url(meta.get("download_url") or meta.get("pdf") or "")
+        if not url:
+            url = _abs_url(getattr(result, "path", ""))
+        if not url.startswith(("http://", "https://")):
+            log(f"[loc] download skipped: no file URL for {getattr(result, 'title', '')}", file=sys.stderr)
+            return None
+        title = sanitize_filename(str(getattr(result, "title", "") or "").strip())
+        suggested = title if title and Path(title).suffix else ""
+        if suggested and not Path(suggested).suffix and url.lower().split("?", 1)[0].endswith(".pdf"):
+            suggested = f"{suggested}.pdf"
+        try:
+            downloaded = download_direct_file(
+                url,
+                Path(output_dir),
+                suggested_filename=suggested or None,
+            )
+        except Exception as exc:
+            log(f"[loc] download failed: {exc}", file=sys.stderr)
+            return None
+        path = getattr(downloaded, "path", None)
+        return Path(path) if path else None
+
+    def _search_payload(
+        self,
+        client: LOCClient,
+        query: str,
+        *,
+        collection: str,
+        start: int,
+        count: int,
+        extra: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        if not collection:
+            return client.search(query, start=start, count=count, extra_params=extra)
+        try:
+            return client.search(
+                query,
+                collection=collection,
+                start=start,
+                count=count,
+                extra_params=extra,
+            )
+        except Exception as exc:
+            log(
+                f"[loc] collection '{collection}' failed ({exc}); falling back to site search",
+                file=sys.stderr,
+            )
+            return client.search(query, start=start, count=count, extra_params=extra)
+
+    @staticmethod
+    def _result_from_item(item: Dict[str, Any]) -> Optional[SearchResult]:
+        title = str(item.get("title") or "").strip() or "(untitled)"
+        date = str(item.get("date") or "").strip()
+        item_url = _abs_url(item.get("url") or item.get("id") or "")
+        file_url = _file_url(item)
+        target = file_url or item_url
+        if not target:
+            return None
+        fmt = _joined(item.get("original_format")) or _joined(item.get("online_format"))
+        contributor = _joined(item.get("contributor"))
+        partof = item.get("partof")
+        source = ""
+        if isinstance(partof, list) and partof:
+            source = str(partof[-1] or "").strip()
+        detail = " — ".join(part for part in (date, fmt, source) if part)
+        metadata = dict(item)
+        metadata["item_url"] = item_url
+        metadata["download_url"] = file_url
+        return SearchResult(
+            table="loc",
+            title=title,
+            path=target,
+            detail=detail,
+            annotations=[part for part in (date, fmt) if part],
+            media_kind=_media_kind(item),
+            columns=[
+                ("Title", title),
+                ("Date", date),
+                ("Format", fmt),
+                ("Contributor", contributor),
+            ],
+            full_metadata=metadata,
+            selection_args=["-url", target] if target.startswith(("http://", "https://")) else None,
+        )

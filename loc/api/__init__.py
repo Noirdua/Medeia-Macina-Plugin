@@ -1,19 +1,17 @@
-"""Library of Congress (LoC) API helpers.
+"""Library of Congress JSON API.
 
-This module currently focuses on the LoC JSON API endpoint for the
-Chronicling America collection.
+Catalog search and Chronicling America use the same public JSON API.
+Site search is ``/search/``; a named collection is ``/collections/<slug>/``.
+Both take ``q``, ``fo=json``, ``c``, ``sp``, and ``at=results``.
 
-Docs:
-- https://www.loc.gov/apis/
-- https://www.loc.gov/apis/json-and-yaml/
-
-The LoC JSON API does not require an API key.
+Docs: https://www.loc.gov/apis/json-and-yaml/
 """
 
 from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from API.HTTP import HTTPClient
 from API.base import API, ApiError
 
 
@@ -22,50 +20,55 @@ class LOCError(ApiError):
 
 
 class LOCClient(API):
-    """Minimal client for the public LoC JSON API."""
+    """Client for the public LoC JSON API. No API key."""
 
-    def __init__(self, *, base_url: str = "https://www.loc.gov", timeout: float = 20.0):
+    def __init__(self, *, base_url: str = "https://www.loc.gov", timeout: float = 25.0):
         super().__init__(base_url=base_url, timeout=timeout)
 
-    def search_chronicling_america(
+    def _get_http_client(self) -> HTTPClient:
+        client = self._http_client
+        if client is not None and getattr(client, "_client", None) is not None:
+            return client
+        with self._http_client_lock:
+            client = self._http_client
+            if client is None:
+                client = HTTPClient(timeout=self.timeout, retries=1)
+                self._http_client = client
+            if getattr(client, "_client", None) is None:
+                client.__enter__()
+            return client
+
+    def search(
         self,
         query: str,
         *,
+        collection: str = "",
         start: int = 1,
         count: int = 25,
-        extra_params: Optional[Dict[str,
-                                    Any]] = None,
-    ) -> Dict[str,
-              Any]:
-        """Search the Chronicling America collection via LoC JSON API.
+        extra_params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Search the shared LoC JSON API.
 
-        Args:
-            query: Free-text query.
-            start: 1-based start index (LoC uses `sp`).
-            count: Results per page (LoC uses `c`).
-            extra_params: Additional LoC API params (facets, filters, etc.).
-
-        Returns:
-            Parsed JSON response.
+        ``at=results`` keeps the payload to result rows. The collection
+        endpoint otherwise returns a multi-megabyte facet document and times out.
         """
 
         q = str(query or "").strip()
         if not q:
-            return {
-                "results": []
-            }
+            return {"results": []}
 
-        params: Dict[str,
-                     Any] = {
-                         "q": q,
-                         "fo": "json",
-                         "c": int(count) if int(count) > 0 else 25,
-                         "sp": int(start) if int(start) > 0 else 1,
-                     }
+        slug = str(collection or "").strip().strip("/")
+        path = f"/collections/{slug}/" if slug else "/search/"
+        params: Dict[str, Any] = {
+            "q": q,
+            "fo": "json",
+            "at": "results",
+            "c": int(count) if int(count) > 0 else 25,
+            "sp": int(start) if int(start) > 0 else 1,
+        }
         if extra_params:
-            for k, v in extra_params.items():
-                if v is None:
+            for key, value in extra_params.items():
+                if value is None or str(key) in {"q", "fo", "at", "c", "sp"}:
                     continue
-                params[str(k)] = v
-
-        return self._get_json("/collections/chronicling-america/", params)
+                params[str(key)] = value
+        return self._get_json(path, params)
