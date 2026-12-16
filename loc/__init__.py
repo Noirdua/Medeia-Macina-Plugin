@@ -63,20 +63,31 @@ def _is_direct_file_url(url: str) -> bool:
 
 
 def _item_page_url(item: Any, fallback: str = "") -> str:
-    meta = {}
+    metas: List[Dict[str, Any]] = []
     if isinstance(item, dict):
-        meta = item.get("full_metadata") if isinstance(item.get("full_metadata"), dict) else item
+        metas.append(item)
+        for key in ("full_metadata", "metadata", "extra"):
+            nested = item.get(key)
+            if isinstance(nested, dict):
+                metas.append(nested)
     else:
-        raw = getattr(item, "full_metadata", None)
-        if isinstance(raw, dict):
-            meta = raw
-    for key in ("item_url", "id", "url"):
-        candidate = _abs_url(meta.get(key) if isinstance(meta, dict) else "")
-        if "/item/" in candidate or "/resource/" in candidate:
-            return candidate
-    fallback_url = _abs_url(fallback)
-    if "/item/" in fallback_url or "/resource/" in fallback_url:
-        return fallback_url
+        for key in ("full_metadata", "metadata", "extra"):
+            nested = getattr(item, key, None)
+            if isinstance(nested, dict):
+                metas.append(nested)
+    for meta in metas:
+        for key in ("item_url", "id", "url", "path"):
+            candidate = _abs_url(meta.get(key))
+            if "/item/" in candidate or "/resource/" in candidate:
+                return candidate
+    for candidate in (
+        fallback,
+        getattr(item, "url", None) if not isinstance(item, dict) else item.get("url"),
+        getattr(item, "path", None) if not isinstance(item, dict) else item.get("path"),
+    ):
+        text = _abs_url(candidate)
+        if "/item/" in text or "/resource/" in text:
+            return text
     return ""
 
 
@@ -304,6 +315,43 @@ class LOC(Plugin):
             return results
         return results
 
+    def selector(
+        self,
+        selected_items: List[Any],
+        *,
+        ctx: Any,
+        stage_is_last: bool = True,
+        **_kwargs: Any,
+    ) -> bool:
+        if not stage_is_last or len(selected_items or []) != 1:
+            return False
+        item = selected_items[0]
+        page_url = _item_page_url(item)
+        target = _abs_url(
+            getattr(item, "url", None)
+            or getattr(item, "path", None)
+            or (item.get("url") if isinstance(item, dict) else "")
+            or (item.get("path") if isinstance(item, dict) else "")
+        )
+        if _is_direct_file_url(target) or _is_direct_file_url(page_url):
+            return False
+        if not page_url:
+            page_url = target if ("/item/" in target or "/resource/" in target) else ""
+        if not page_url:
+            return False
+        title = str(getattr(item, "title", "") or (item.get("title") if isinstance(item, dict) else "") or "").strip()
+        try:
+            payload = LOCClient().fetch_json(page_url)
+        except Exception as exc:
+            log(f"[loc] could not list downloads for {page_url}: {exc}", file=sys.stderr)
+            return True
+        options = _download_options(payload, title=title)
+        if not options:
+            log("[loc] item has no downloadable files", file=sys.stderr)
+            return True
+        self._show_download_table(options, title=title or page_url, parsed={}, subject=item)
+        return True
+
     def maybe_show_picker(
         self,
         *,
@@ -345,7 +393,7 @@ class LOC(Plugin):
         parsed: Dict[str, Any],
         subject: Any,
     ) -> int:
-        from SYS.rich_display import prepare_result_table
+        from SYS.rich_display import prepare_result_table, present_selector_table
         from SYS import pipeline as pipeline_context
 
         base_args: List[str] = []
@@ -381,20 +429,15 @@ class LOC(Plugin):
             rows.append(row)
             table.add_result(row)
         try:
-            pipeline_context.set_last_result_table(table, rows, subject=subject)
-            pipeline_context.set_current_stage_table(table)
+            present_selector_table(pipeline_context, table, rows, subject=subject)
+            setattr(table, "_rendered_by_cmdlet", True)
         except Exception:
             pass
         log("Library of Congress item: select a file with @N to download", file=sys.stderr)
         return 0
 
     def download(self, result: SearchResult, output_dir: Path) -> Optional[Path]:
-        meta = getattr(result, "full_metadata", None)
-        url = ""
-        if isinstance(meta, dict):
-            url = _abs_url(meta.get("download_url") or meta.get("pdf") or "")
-        if not url:
-            url = _abs_url(getattr(result, "path", ""))
+        url = _abs_url(getattr(result, "path", "") or getattr(result, "url", ""))
         if not _is_direct_file_url(url):
             log(f"[loc] download skipped: select a file from the item table ({url})", file=sys.stderr)
             return None
@@ -462,7 +505,7 @@ class LOC(Plugin):
         detail = " — ".join(part for part in (date, fmt, source) if part)
         metadata = dict(item)
         metadata["item_url"] = item_url
-        metadata["download_url"] = file_url
+        metadata.pop("download_url", None)
         return SearchResult(
             table="loc",
             title=title,
