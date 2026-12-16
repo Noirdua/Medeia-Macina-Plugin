@@ -477,5 +477,4 @@ class LOC(Plugin):
                 ("Contributor", contributor),
             ],
             full_metadata=metadata,
-            selection_action=["download-file"],
         )
