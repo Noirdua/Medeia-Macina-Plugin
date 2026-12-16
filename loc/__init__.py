@@ -436,6 +436,16 @@ class LOC(Plugin):
         log("Library of Congress item: select a file with @N to download", file=sys.stderr)
         return 0
 
+    def download_url(self, url: str, output_dir: Path, **_kwargs: Any) -> Optional[Path]:
+        target = _abs_url(url)
+        if not _is_direct_file_url(target):
+            return None
+        name = sanitize_filename(Path(urlparse(target).path).name or "download")
+        return self.download(
+            SearchResult(table="loc", title=name, path=target, media_kind="file"),
+            Path(output_dir),
+        )
+
     def download(self, result: SearchResult, output_dir: Path) -> Optional[Path]:
         url = _abs_url(getattr(result, "path", "") or getattr(result, "url", ""))
         if not _is_direct_file_url(url):
