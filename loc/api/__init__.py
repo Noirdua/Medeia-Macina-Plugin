@@ -72,3 +72,17 @@ class LOCClient(API):
                     continue
                 params[str(key)] = value
         return self._get_json(path, params)
+
+    def fetch_json(self, url: str) -> Dict[str, Any]:
+        target = str(url or "").strip()
+        if target.startswith("//"):
+            target = "https:" + target
+        if not target.startswith(("http://", "https://")):
+            raise LOCError(f"not a URL: {target}")
+        if "fo=" not in target:
+            target += "&fo=json" if "?" in target else "?fo=json"
+        client = self._get_http_client()
+        response = client.get(target, allow_redirects=True)
+        response.raise_for_status()
+        data = response.json()
+        return data if isinstance(data, dict) else {}

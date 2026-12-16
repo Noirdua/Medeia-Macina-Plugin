@@ -3,13 +3,14 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from API.HTTP import download_direct_file
 from plugins.loc.api import LOCClient
 from PluginCore.base import Plugin, SearchResult
 from SYS.cli_syntax import get_free_text, parse_query
 from SYS.logger import log
-from SYS.utils import sanitize_filename
+from SYS.utils import format_bytes, sanitize_filename
 
 _COLLECTION_ALIASES = {
     "chroniclingamerica": "chronicling-america",
@@ -23,6 +24,10 @@ _COLLECTION_ALIASES = {
 }
 _API_PARAMS = {"fa", "dates", "sb", "st", "op", "or"}
 _INTERNAL_FIELDS = {"instance", "all", "plugin", "view", "limit", "q", "collection"}
+_FILE_SUFFIXES = {
+    ".pdf", ".jpg", ".jpeg", ".jp2", ".tif", ".tiff", ".png", ".gif",
+    ".mp3", ".mp4", ".zip", ".txt",
+}
 
 
 def _abs_url(value: Any) -> str:
@@ -50,6 +55,124 @@ def _file_url(item: Dict[str, Any]) -> str:
             if url.startswith(("http://", "https://")):
                 return url
     return ""
+
+
+def _is_direct_file_url(url: str) -> bool:
+    path = str(urlparse(str(url or "")).path or "").lower()
+    return any(path.endswith(suffix) for suffix in _FILE_SUFFIXES)
+
+
+def _item_page_url(item: Any, fallback: str = "") -> str:
+    meta = {}
+    if isinstance(item, dict):
+        meta = item.get("full_metadata") if isinstance(item.get("full_metadata"), dict) else item
+    else:
+        raw = getattr(item, "full_metadata", None)
+        if isinstance(raw, dict):
+            meta = raw
+    for key in ("item_url", "id", "url"):
+        candidate = _abs_url(meta.get(key) if isinstance(meta, dict) else "")
+        if "/item/" in candidate or "/resource/" in candidate:
+            return candidate
+    fallback_url = _abs_url(fallback)
+    if "/item/" in fallback_url or "/resource/" in fallback_url:
+        return fallback_url
+    return ""
+
+
+def _format_label(mime: str, url: str) -> str:
+    text = str(mime or "").split(";", 1)[0].strip().lower()
+    path = str(urlparse(url).path or "").lower()
+    if text == "application/pdf" or path.endswith(".pdf"):
+        return "PDF"
+    if text == "image/jp2" or path.endswith(".jp2"):
+        return "JP2"
+    if text in {"image/jpeg", "image/jpg"} or path.endswith((".jpg", ".jpeg")):
+        return "JPEG"
+    if text == "image/tiff" or path.endswith((".tif", ".tiff")):
+        return "TIFF"
+    if text.startswith("audio/") or path.endswith(".mp3"):
+        return "Audio"
+    if text.startswith("video/") or path.endswith(".mp4"):
+        return "Video"
+    suffix = Path(path).suffix.lstrip(".").upper()
+    return suffix or "File"
+
+
+def _keep_variant(variant: Dict[str, Any]) -> bool:
+    url = _abs_url(variant.get("url")).lower()
+    if not url.startswith(("http://", "https://")):
+        return False
+    if "pct:" in url and "pct:100" not in url:
+        return False
+    return True
+
+
+def _download_options(payload: Dict[str, Any], *, title: str = "") -> List[Dict[str, Any]]:
+    resources = payload.get("resources") if isinstance(payload, dict) else None
+    if not isinstance(resources, list):
+        return []
+    options: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def _add(url: str, fmt: str, name: str, size: Any = None, page: str = "") -> None:
+        target = _abs_url(url)
+        if not target.startswith(("http://", "https://")) or target in seen:
+            return
+        seen.add(target)
+        size_text = ""
+        try:
+            if size not in (None, ""):
+                size_text = format_bytes(int(size))
+        except (TypeError, ValueError):
+            size_text = ""
+        options.append({
+            "url": target,
+            "format": fmt,
+            "name": name or Path(urlparse(target).path).name or fmt,
+            "size": size_text,
+            "page": page,
+        })
+
+    for resource in resources:
+        if not isinstance(resource, dict):
+            continue
+        pdf = _abs_url(resource.get("pdf"))
+        if pdf:
+            pdf_name = Path(urlparse(pdf).path).name or "download.pdf"
+            if title:
+                pdf_name = f"{sanitize_filename(title)}.pdf"
+            _add(pdf, "PDF", pdf_name)
+        files = resource.get("files")
+        if not isinstance(files, list):
+            continue
+        groups = []
+        for entry in files:
+            if isinstance(entry, list):
+                groups.append(entry)
+            elif isinstance(entry, dict):
+                groups.append([entry])
+        for index, group in enumerate(groups, 1):
+            variants = [node for node in group if isinstance(node, dict) and _keep_variant(node)]
+            page = ""
+            for node in variants:
+                other = str(node.get("other_name") or "").strip()
+                if other:
+                    page = Path(other).stem
+                    break
+            page = page or f"{index:04d}"
+            for node in variants:
+                url = _abs_url(node.get("url"))
+                fmt = _format_label(str(node.get("mimetype") or ""), url)
+                suffix = {
+                    "PDF": "pdf",
+                    "JPEG": "jpg",
+                    "JP2": "jp2",
+                    "TIFF": "tif",
+                }.get(fmt, Path(urlparse(url).path).suffix.lstrip("."))
+                name = f"{page}.{suffix}" if suffix else page
+                _add(url, fmt, name, node.get("size"), page)
+    return options
 
 
 def _media_kind(item: Dict[str, Any]) -> str:
@@ -91,7 +214,11 @@ class LOC(Plugin):
     PLUGIN_DESCRIPTION = "Library of Congress catalog and Chronicling America search."
     PLUGIN_ALIASES = ("libraryofcongress", "chroniclingamerica", "chronicling-america")
     SUPPORTED_CMDLETS = frozenset({"search-file", "download-file"})
-    URL_DOMAINS = ["www.loc.gov", "loc.gov"]
+    TABLE_AUTO_STAGES = {
+        "loc": ["download-file"],
+        "loc.format": ["download-file"],
+    }
+    URL_DOMAINS = ["www.loc.gov", "loc.gov", "tile.loc.gov"]
     URL = URL_DOMAINS
 
     @property
@@ -177,6 +304,90 @@ class LOC(Plugin):
             return results
         return results
 
+    def maybe_show_picker(
+        self,
+        *,
+        url: str,
+        item: Optional[Any] = None,
+        parsed: Optional[Dict[str, Any]] = None,
+        config: Optional[Dict[str, Any]] = None,
+        quiet_mode: bool = False,
+    ) -> Optional[int]:
+        _ = config
+        _ = quiet_mode
+        target = _abs_url(url)
+        if _is_direct_file_url(target):
+            return None
+        page_url = _item_page_url(item, target)
+        if not page_url:
+            return None
+        title = ""
+        try:
+            title = str(getattr(item, "title", "") or (item.get("title") if isinstance(item, dict) else "") or "").strip()
+        except Exception:
+            title = ""
+        try:
+            payload = LOCClient().fetch_json(page_url)
+        except Exception as exc:
+            log(f"[loc] could not list downloads for {page_url}: {exc}", file=sys.stderr)
+            return 1
+        options = _download_options(payload, title=title)
+        if not options:
+            log("[loc] item has no downloadable files", file=sys.stderr)
+            return 1
+        return self._show_download_table(options, title=title or page_url, parsed=parsed or {}, subject=item)
+
+    def _show_download_table(
+        self,
+        options: List[Dict[str, Any]],
+        *,
+        title: str,
+        parsed: Dict[str, Any],
+        subject: Any,
+    ) -> int:
+        from SYS.rich_display import prepare_result_table
+        from SYS import pipeline as pipeline_context
+
+        base_args: List[str] = []
+        out_arg = parsed.get("path")
+        if out_arg:
+            base_args.extend(["-path", str(out_arg)])
+        table = prepare_result_table(
+            f"Library of Congress: {title}",
+            "loc.format",
+            source_command="download-file",
+            source_args=base_args,
+        )
+        rows: List[Dict[str, Any]] = []
+        for option in options:
+            direct_url = str(option.get("url") or "").strip()
+            fmt = str(option.get("format") or "File")
+            name = str(option.get("name") or fmt)
+            row = {
+                "table": "loc",
+                "title": name,
+                "path": direct_url,
+                "url": direct_url,
+                "columns": [
+                    ("Format", fmt),
+                    ("Name", name),
+                    ("Size", option.get("size") or ""),
+                    ("Page", option.get("page") or ""),
+                ],
+                "_selection_args": [direct_url],
+                "_selection_action": ["download-file", direct_url],
+                "full_metadata": dict(option),
+            }
+            rows.append(row)
+            table.add_result(row)
+        try:
+            pipeline_context.set_last_result_table(table, rows, subject=subject)
+            pipeline_context.set_current_stage_table(table)
+        except Exception:
+            pass
+        log("Library of Congress item: select a file with @N to download", file=sys.stderr)
+        return 0
+
     def download(self, result: SearchResult, output_dir: Path) -> Optional[Path]:
         meta = getattr(result, "full_metadata", None)
         url = ""
@@ -184,6 +395,9 @@ class LOC(Plugin):
             url = _abs_url(meta.get("download_url") or meta.get("pdf") or "")
         if not url:
             url = _abs_url(getattr(result, "path", ""))
+        if not _is_direct_file_url(url):
+            log(f"[loc] download skipped: select a file from the item table ({url})", file=sys.stderr)
+            return None
         if not url.startswith(("http://", "https://")):
             log(f"[loc] download skipped: no file URL for {getattr(result, 'title', '')}", file=sys.stderr)
             return None
@@ -236,7 +450,7 @@ class LOC(Plugin):
         date = str(item.get("date") or "").strip()
         item_url = _abs_url(item.get("url") or item.get("id") or "")
         file_url = _file_url(item)
-        target = file_url or item_url
+        target = item_url or file_url
         if not target:
             return None
         fmt = _joined(item.get("original_format")) or _joined(item.get("online_format"))
@@ -263,5 +477,5 @@ class LOC(Plugin):
                 ("Contributor", contributor),
             ],
             full_metadata=metadata,
-            selection_args=["-url", target] if target.startswith(("http://", "https://")) else None,
+            selection_action=["download-file"],
         )
