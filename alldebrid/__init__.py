@@ -696,6 +696,9 @@ class AllDebrid(TablePluginMixin, Plugin):
     """
     # Magnet URIs should be routed through this provider.
     TABLE_AUTO_STAGES = {}
+
+    def api_profile(self) -> Dict[str, Any]:
+        return {"select": "command", "tags": False}
     AUTO_STAGE_USE_SELECTION_ARGS = False
     URL = ("magnet:", "alldebrid:magnet:", "alldebrid:", "alldebrid🧲", "alldebrid.com")
     URL_DOMAINS = ()
