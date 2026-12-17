@@ -15,7 +15,10 @@ _LAST_ITEMS: List[Any] = []
 _LOCK = threading.Lock()
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _JOBS_LOCK = threading.Lock()
-_JOB_RUN_LOCK = threading.Lock()
+_JOB_RUN_LOCK = threading.RLock()
+_CLI_INSTANCE: Any = None
+_CLI_LOCK = threading.Lock()
+_PROFILE_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
 def read_settings(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -78,7 +81,18 @@ def _format_rows(url: str) -> List[Dict[str, Any]]:
 def probe(url: str) -> Dict[str, Any]:
     from plugins.ytdlp.tooling import probe_url
 
+    formats_state: Dict[str, Any] = {"rows": [], "error": ""}
+
+    def _formats_worker() -> None:
+        try:
+            formats_state["rows"] = _format_rows(url)
+        except Exception as exc:
+            formats_state["error"] = str(exc)
+
+    worker = threading.Thread(target=_formats_worker, daemon=True, name="medeia-probe-formats")
+    worker.start()
     info = probe_url(url, no_playlist=True, timeout_seconds=40) or {}
+    worker.join(timeout=30)
     entries = info.get("entries") if isinstance(info.get("entries"), list) else []
     return {
         "ok": True,
@@ -89,7 +103,8 @@ def probe(url: str) -> Dict[str, Any]:
         "url": info.get("webpage_url") or url,
         "playlist": bool(entries),
         "entries": len(entries),
-        "formats": _format_rows(url),
+        "formats": formats_state["rows"],
+        "warning": formats_state["error"],
     }
 
 
@@ -114,6 +129,9 @@ def _plugin_profile(name: str) -> Dict[str, Any]:
     fallback = {"select": "command", "tags": False}
     if not name:
         return fallback
+    cached = _PROFILE_CACHE.get(name)
+    if cached is not None:
+        return cached
     try:
         from PluginCore.registry import get_plugin
         from SYS.config import load_config
@@ -122,7 +140,12 @@ def _plugin_profile(name: str) -> Dict[str, Any]:
         profile = getattr(plugin, "api_profile", None)
         data = profile() if callable(profile) else None
         if isinstance(data, dict):
-            return {"select": str(data.get("select") or "command"), "tags": bool(data.get("tags"))}
+            result = {
+                "select": str(data.get("select") or "command"),
+                "tags": bool(data.get("tags")),
+            }
+            _PROFILE_CACHE[name] = result
+            return result
     except Exception:
         return fallback
     return fallback
@@ -376,7 +399,14 @@ def catalog(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
             "instances": _plugin_instances(config, name),
         })
     plugins.sort(key=lambda item: item["name"])
-    return {"ok": True, "actions": list(_ACTIONS), "plugins": plugins}
+    commands: List[Dict[str, Any]] = []
+    try:
+        from cmdnat.help import build_command_catalog
+
+        commands = build_command_catalog()
+    except Exception:
+        commands = []
+    return {"ok": True, "actions": list(_ACTIONS), "plugins": plugins, "commands": commands}
 
 
 def build_command(body: Dict[str, Any]) -> str:
@@ -436,12 +466,44 @@ def _preview_pipe_labels(tokens: List[str]) -> List[str]:
     return labels
 
 
+def _get_cli() -> Any:
+    global _CLI_INSTANCE
+    if _CLI_INSTANCE is not None:
+        return _CLI_INSTANCE
+    with _CLI_LOCK:
+        if _CLI_INSTANCE is None:
+            from CLI import CLI
+
+            _CLI_INSTANCE = CLI()
+    return _CLI_INSTANCE
+
+
+def warm_runtime() -> None:
+    """Load the CLI and cmdlet modules ahead of the first request."""
+    try:
+        _get_cli()
+    except Exception:
+        pass
+    try:
+        import cmdlet
+
+        cmdlet.ensure_cmdlet_modules_loaded()
+    except Exception:
+        pass
+    try:
+        from PluginCore.registry import REGISTRY
+
+        REGISTRY.discover()
+    except Exception:
+        pass
+
+
 def _execute_tokens_payload(tokens: List[str], command_text: str) -> Dict[str, Any]:
-    from CLI import CLI
     from SYS.pipeline_state import get_last_execution_result
 
-    cli = CLI()
-    code = int(cli._run_tokens(list(tokens)) or 0)
+    with _JOB_RUN_LOCK:
+        cli = _get_cli()
+        code = int(cli._run_tokens(list(tokens)) or 0)
     result = get_last_execution_result()
     payload = {
         "ok": code == 0,
@@ -844,6 +906,7 @@ def select_row(index: int) -> Dict[str, Any]:
 
 class Handler(BaseHTTPRequestHandler):
     settings: Dict[str, Any] = {}
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         return
@@ -908,7 +971,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
-        if path not in {"/probe", "/run", "/select", "/tags", "/pipe"}:
+        if path not in {"/probe", "/run", "/select", "/tags", "/pipe", "/shutdown"}:
             self._send(404, {"ok": False, "error": "Not found"})
             return
         if not self._authorized():
@@ -922,6 +985,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"ok": False, "error": str(exc)})
             return
         try:
+            if path == "/shutdown":
+                self.close_connection = True
+                self._send(200, {"ok": True, "status": "shutting_down"})
+                request_shutdown()
+                return
             if path == "/probe":
                 url = str(body.get("url") or "").strip()
                 if not url.lower().startswith(("http://", "https://")):
@@ -971,6 +1039,89 @@ def owns_listener() -> bool:
     return _SERVER is not None
 
 
+_SHUTDOWN_EVENT = threading.Event()
+_SHUTDOWN_LOCK = threading.Lock()
+_SHUTTING_DOWN = False
+
+
+def wait_for_shutdown(timeout: Optional[float] = None) -> bool:
+    return _SHUTDOWN_EVENT.wait(timeout)
+
+
+def _perform_shutdown() -> None:
+    global _SERVER, _SHUTTING_DOWN
+    httpd = _SERVER
+    _SERVER = None
+    if httpd is not None:
+        try:
+            httpd.shutdown()
+        except Exception:
+            pass
+        try:
+            httpd.server_close()
+        except Exception:
+            pass
+    _SHUTDOWN_EVENT.set()
+    with _SHUTDOWN_LOCK:
+        _SHUTTING_DOWN = False
+
+
+def request_shutdown() -> None:
+    global _SHUTTING_DOWN
+    with _SHUTDOWN_LOCK:
+        if _SHUTTING_DOWN:
+            return
+        _SHUTTING_DOWN = True
+
+    def _worker() -> None:
+        time.sleep(0.05)
+        _perform_shutdown()
+
+    threading.Thread(target=_worker, name="medeia-api-shutdown", daemon=True).start()
+
+
+def stop_running() -> int:
+    import http.client
+
+    settings = read_settings()
+    host = str(settings.get("host") or "").strip()
+    if host in {"", "0.0.0.0", "::", "[::]"}:
+        host = "127.0.0.1"
+    port = int(settings.get("port") or 8765)
+    headers = {"Content-Type": "application/json"}
+    token = str(settings.get("token") or "")
+    if token:
+        headers["X-Medeia-Token"] = token
+    try:
+        conn = http.client.HTTPConnection(host, port, timeout=3)
+        conn.request("POST", "/shutdown", body=b"{}", headers=headers)
+        response = conn.getresponse()
+        raw = response.read()
+        conn.close()
+    except Exception as exc:
+        print(f"No Medeia API is listening on {host}:{port} ({exc})")
+        return 1
+    if response.status != 200:
+        detail = raw.decode("utf-8", errors="replace")
+        print(f"Stop failed ({response.status}): {detail}")
+        return 1
+    print(f"Medeia API on {host}:{port} stopped.")
+    return 0
+
+
+_WARMUP_STARTED = False
+_WARMUP_LOCK = threading.Lock()
+
+
+def _mark_warmup_started() -> None:
+    global _WARMUP_STARTED
+    with _WARMUP_LOCK:
+        if _WARMUP_STARTED:
+            return
+        _WARMUP_STARTED = True
+    threading.Thread(target=warm_runtime, name="medeia-warmup", daemon=True).start()
+
+
 def ensure_started(config: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Start the API unless this port already has one.
 
@@ -994,6 +1145,7 @@ def ensure_started(config: Optional[Dict[str, Any]] = None) -> Optional[str]:
             if _api_already_running(port):
                 return address
             raise RuntimeError("API bind failed: %s" % exc) from exc
+        _SHUTDOWN_EVENT.clear()
         Handler.settings = settings
         thread = threading.Thread(target=httpd.serve_forever, name="medeia-api", daemon=True)
         thread.start()
