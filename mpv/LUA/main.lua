@@ -3583,7 +3583,15 @@ local function _capture_clip()
     end
     clip_markers[slot] = time
     _apply_clip_chapters()
-    mp.commandv('screenshot-to-file', ('clip-%s-%.0f.png'):format(os.date('%Y%m%d-%H%M%S'), time))
+    local shot_name = ('clip-%s-%.0f.png'):format(os.date('%Y%m%d-%H%M%S'), time)
+    local shot_dir = trim(tostring(mp.get_property('user-data/medeia-downloads') or ''))
+    if shot_dir == '' then
+        shot_dir = trim(tostring(mp.get_property('screenshot-directory') or ''))
+    end
+    if shot_dir ~= '' and shot_dir ~= '.' then
+        shot_name = shot_dir:gsub('\\', '/'):gsub('/+$', '') .. '/' .. shot_name
+    end
+    mp.commandv('screenshot-to-file', shot_name)
     local label = _format_clip_marker_label(time)
     mp.osd_message(('Clip marker %d set at %s'):format(slot, label), 0.7)
 end

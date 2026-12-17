@@ -294,14 +294,22 @@ def _apply_clip_decorations(pipe_objects: List[Dict[str, Any]], clip_ranges: Lis
     for po, (start_s, end_s) in zip(pipe_objects, clip_ranges):
         clip_range = _format_clip_range(start_s, end_s)
         clip_tag = f"clip:{clip_range}"
-        po["title"] = clip_tag
+        existing_title = str(po.get("title") or "").strip()
+        if not existing_title or existing_title.lower().startswith("clip:"):
+            info = po.get("info") if isinstance(po.get("info"), dict) else {}
+            existing_title = str(info.get("title") or po.get("name") or "").strip()
+        if existing_title and not existing_title.lower().startswith("clip:"):
+            po["title"] = existing_title
 
         tags = po.get("tag")
         if not isinstance(tags, list):
             tags = []
-        tags = [t for t in tags if not str(t).strip().lower().startswith("title:")]
         tags = [t for t in tags if not str(t).strip().lower().startswith("relationship:")]
-        tags.insert(0, f"title:{clip_tag}")
+        if existing_title and not existing_title.lower().startswith("clip:"):
+            tags = [t for t in tags if not str(t).strip().lower().startswith("title:")]
+            tags.insert(0, f"title:{existing_title}")
+        if "type:clip" not in [str(t).strip().lower() for t in tags]:
+            tags.append("type:clip")
         if clip_tag not in tags:
             tags.append(clip_tag)
         po["tag"] = tags

@@ -834,8 +834,8 @@ class MPV:
                     flags |= int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
                 except Exception:
                     flags |= 0x08000000
-                kwargs["creationflags"] = flags
-                kwargs.update(
+            kwargs["creationflags"] = flags
+            kwargs.update(
                     {
                         k: v
                         for k, v in _windows_hidden_subprocess_kwargs().items()
@@ -885,6 +885,7 @@ class MPV:
         http_header_fields: Optional[str] = None,
         detached: bool = True,
         breakaway_from_job: Optional[bool] = None,
+        cwd: Optional[str] = None,
     ) -> Optional[subprocess.Popen]:
         """Start mpv and return the Popen (callers may log pid/argv/exit code).
 
@@ -990,6 +991,8 @@ class MPV:
                 }
             )
 
+        if cwd:
+            kwargs["cwd"] = str(cwd)
         debug("Starting MPV")
         self.last_start = {"breakaway": False, "breakaway_error": None}
         if breakaway_from_job is None:

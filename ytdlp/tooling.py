@@ -1230,7 +1230,15 @@ class YtDlpTool:
 
         low = raw.lower()
 
-        if low in {"bestvideo+bestaudio/best", "bestvideo+bestaudio", "bv+ba/b", "bv+ba"}:
+        if low in {
+            "bestvideo+bestaudio/best",
+            "bestvideo+bestaudio",
+            "bv+ba/b",
+            "bv+ba",
+            "bv*+ba/b",
+            "bv*+ba",
+            "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+        }:
             return "best/b"
 
         if low in {"best", "best/b", "best/best", "b"}:
@@ -1580,11 +1588,9 @@ class YtDlpTool:
                     unique_sections.append(section)
                 sections = unique_sections
                 base_options["download_sections"] = sections
-                # Clipped outputs should begin with a keyframe; otherwise players (notably mpv)
-                # can show audio before video or a black screen until the next keyframe.
-                # yt-dlp implements this by forcing keyframes at cut points.
+                # ffmpeg seeks to the section instead of downloading the whole DASH streams.
+                base_options["external_downloader"] = "ffmpeg"
                 base_options["force_keyframes_at_cuts"] = True
-                debug(f"Download sections configured: {', '.join(sections)}")
 
         if opts.playlist_items:
             base_options["playlist_items"] = opts.playlist_items
@@ -2203,6 +2209,8 @@ def _download_with_sections_via_cli(
                 cmd.extend(["--sub-format", "vtt"])
             if ytdl_options.get("force_keyframes_at_cuts"):
                 cmd.append("--force-keyframes-at-cuts")
+            if ytdl_options.get("external_downloader"):
+                cmd.extend(["--downloader", str(ytdl_options["external_downloader"])])
             cmd.extend(["-o", section_outtmpl])
             if ytdl_options.get("cookiefile"):
                 cookies_path = ytdl_options["cookiefile"].replace("\\", "/")
@@ -2917,6 +2925,7 @@ def download_media(opts: DownloadOptions, *, config: Optional[Dict[str, Any]] = 
                 ("format", ytdl_options.get("format") or "default"),
                 ("cookiefile", ytdl_options.get("cookiefile")),
                 ("download_sections", ytdl_options.get("download_sections") or "None"),
+                ("downloader", ytdl_options.get("external_downloader") or "native"),
                 ("force_keyframes", ytdl_options.get("force_keyframes_at_cuts", False)),
             ],
             border_style="blue",
@@ -2943,7 +2952,15 @@ def download_media(opts: DownloadOptions, *, config: Optional[Dict[str, Any]] = 
             except Exception as clip_exc:
                 if not _is_remote_section_ffmpeg_failure(clip_exc):
                     raise
-                debug("[yt-dlp] remote section clipping failed; retrying via local trim fallback")
+                debug_panel(
+                    "yt-dlp section fallback",
+                    [
+                        ("reason", "ranged clip failed"),
+                        ("action", "download full file, then trim"),
+                        ("error", clip_exc),
+                    ],
+                    border_style="yellow",
+                )
                 session_id, first_section_info = _download_with_sections_via_local_trim(
                     opts.url,
                     ytdl_options,
@@ -3041,7 +3058,6 @@ def download_media(opts: DownloadOptions, *, config: Optional[Dict[str, Any]] = 
                         return int(match.group(1)) if match else 999
 
                     matching_files.sort(key=extract_section_num)
-                    debug(f"Found {len(matching_files)} section file(s) matching pattern")
 
                     by_index: Dict[int, List[Path]] = {}
                     for f in matching_files:
@@ -3112,7 +3128,7 @@ def download_media(opts: DownloadOptions, *, config: Optional[Dict[str, Any]] = 
                             new_media_name = f"{media_hash}{_tail(media_file.name)}"
                             new_media_path = opts.output_dir / new_media_name
                             if new_media_path.exists() and new_media_path != media_file:
-                                debug(f"File with hash {media_hash} already exists, using existing file.")
+                                pass
                                 try:
                                     media_file.unlink()
                                 except OSError:
@@ -3120,7 +3136,6 @@ def download_media(opts: DownloadOptions, *, config: Optional[Dict[str, Any]] = 
                                     logger.exception("Failed to unlink duplicate media file %s", media_file)
                             else:
                                 media_file.rename(new_media_path)
-                                debug(f"Renamed section file: {media_file.name} -> {new_media_name}")
                             renamed_media_files.append(new_media_path)
                         except Exception as exc:
                             debug(f"Failed to rename section media file {media_file.name}: {exc}")
@@ -3138,7 +3153,6 @@ def download_media(opts: DownloadOptions, *, config: Optional[Dict[str, Any]] = 
                                         pass
                                 else:
                                     sub_file.rename(new_sub_path)
-                                    debug(f"Renamed section file: {sub_file.name} -> {new_sub_name}")
                             except Exception as exc:
                                 debug(f"Failed to rename section subtitle file {sub_file.name}: {exc}")
 
@@ -3176,7 +3190,6 @@ def download_media(opts: DownloadOptions, *, config: Optional[Dict[str, Any]] = 
             title = first_section_info.get("title", "")
             if title:
                 section_tags.append(f"title:{title}")
-                debug(f"Added title tag for section download: {title}")
 
         if first_section_info:
             info_dict_sec = first_section_info
