@@ -126,6 +126,7 @@ local LOAD_URL_MENU_TYPE = 'medios_load_url'
 local DOWNLOAD_FORMAT_MENU_TYPE = 'medios_download_pick_format'
 local DOWNLOAD_STORE_MENU_TYPE = 'medios_download_pick_store'
 local SCREENSHOT_TAG_MENU_TYPE = 'medeia_screenshot_tags'
+local CLIP_TAG_MENU_TYPE = 'medeia_clip_tags'
 local SCREENSHOT_SAVE_JOB_TIMEOUT = 120
 local SCREENSHOT_SAVE_JOB_POLL_INTERVAL = 0.75
 
@@ -3017,9 +3018,8 @@ mp.register_script_message('medeia-pipeline-event', function(json)
     local summary = ''
     local detail = ''
     if phase == 'started' then
-        local command_text = _pipeline_progress_ui.trim(payload.command_text)
-        summary = command_text ~= '' and ('Started: ' .. command_text) or ('Started: ' .. kind)
-        detail = 'Queued job started'
+        summary = title ~= '' and title or 'Started'
+        detail = 'Working'
     elseif phase == 'progress' then
         if event_name == 'pipe-percent' then
             local label = _pipeline_progress_ui.trim(payload.pipe_label ~= '' and payload.pipe_label or kind ~= '' and kind or 'pipeline')
@@ -3069,7 +3069,7 @@ mp.register_script_message('medeia-pipeline-event', function(json)
             end
         else
             summary = title .. ' complete'
-            detail = _pipeline_progress_ui.trim(payload.command_text)
+            detail = ''
         end
         _pipeline_progress_ui.update(title, summary, detail)
         _pipeline_progress_ui.schedule_hide(2.5)
@@ -6701,6 +6701,92 @@ mp.register_script_message('medios-change-format-pick', function(json)
     M._apply_ytdl_format_and_reload(url, fmt, height, kind)
 end)
 
+local function _queue_pending_download(tags)
+    if type(_pending_download) ~= 'table' or not _pending_download.url or not _pending_download.format then
+        return
+    end
+    local url = tostring(_pending_download.url)
+    local fmt = tostring(_pending_download.format)
+    local clip_range = trim(tostring(_pending_download.clip_range or ''))
+    local store = trim(tostring(_pending_download.store or ''))
+    local folder = trim(tostring(_pending_download.folder or ''))
+    local query = 'format:' .. fmt
+    if clip_range ~= '' then
+        query = query .. ',clip:' .. clip_range
+    end
+    local clip_suffix = clip_range ~= '' and (' [' .. clip_range .. ']') or ''
+    local pipeline_cmd = 'file -download -url ' .. quote_pipeline_arg(url)
+        .. ' -query ' .. quote_pipeline_arg(query)
+    local target_label = 'folder'
+    if store ~= '' then
+        pipeline_cmd = pipeline_cmd .. ' | file -add -plugin hydrusnetwork -instance ' .. quote_pipeline_arg(store)
+        target_label = 'store ' .. store
+        _set_selected_store(store)
+    else
+        pipeline_cmd = pipeline_cmd .. ' | file -add -plugin local -instance ' .. quote_pipeline_arg(folder)
+    end
+    if clip_range ~= '' then
+        pipeline_cmd = _append_capture_metadata(pipeline_cmd, 'clip', _current_mpv_title(), tags)
+    end
+    _pending_download = nil
+    _queue_pipeline_in_repl(
+        pipeline_cmd,
+        'Queued in REPL: save to ' .. target_label,
+        'REPL queue failed',
+        store ~= '' and 'download-store-save' or 'download-folder-save',
+        {
+            kind = 'mpv-download',
+            mpv_notify = {
+                success_text = 'Download completed: ' .. target_label .. ' [' .. fmt .. ']' .. clip_suffix,
+                failure_text = 'Download failed: ' .. target_label .. ' [' .. fmt .. ']' .. clip_suffix,
+                duration_ms = 3500,
+            },
+        }
+    )
+end
+
+local function _open_clip_tag_prompt()
+    if type(_pending_download) ~= 'table' then
+        return
+    end
+    if not ensure_uosc_loaded() then
+        _queue_pending_download(nil)
+        return
+    end
+    local menu_data = {
+        type = CLIP_TAG_MENU_TYPE,
+        title = 'Clip tags',
+        search_style = 'palette',
+        search_debounce = 'submit',
+        on_search = { 'script-message-to', mp.get_script_name(), 'medios-download-tags-search' },
+        footnote = 'Optional comma-separated tags. Press Enter to save, or choose Save without tags.',
+        items = {
+            {
+                title = 'Save without tags',
+                hint = 'Skip optional tags',
+                value = { 'script-message-to', mp.get_script_name(), 'medios-download-tags-event', utils.format_json({ query = '' }) },
+            },
+        },
+    }
+    if not M._open_uosc_menu(menu_data, 'clip-tag-prompt') then
+        _queue_pending_download(nil)
+    end
+end
+
+mp.register_script_message('medios-download-tags-search', function(query)
+    M._close_uosc_menu_and_sync(CLIP_TAG_MENU_TYPE, 'clip-tags-submit')
+    _queue_pending_download(query)
+end)
+
+mp.register_script_message('medios-download-tags-event', function(json)
+    local ok, ev = pcall(utils.parse_json, json)
+    if not ok or type(ev) ~= 'table' then
+        return
+    end
+    M._close_uosc_menu_and_sync(CLIP_TAG_MENU_TYPE, 'clip-tags-submit')
+    _queue_pending_download(ev.query)
+end)
+
 mp.register_script_message('medios-download-pick-store', function(json)
     if type(_pending_download) ~= 'table' or not _pending_download.url or not _pending_download.format then
         return
@@ -6714,37 +6800,13 @@ mp.register_script_message('medios-download-pick-store', function(json)
         return
     end
 
-    local url = tostring(_pending_download.url)
-    local fmt = tostring(_pending_download.format)
-    local clip_range = trim(tostring(_pending_download.clip_range or ''))
-    local query = 'format:' .. fmt
-    if clip_range ~= '' then
-        query = query .. ',clip:' .. clip_range
+    _pending_download.store = store
+    _pending_download.folder = ''
+    if trim(tostring(_pending_download.clip_range or '')) ~= '' then
+        _open_clip_tag_prompt()
+        return
     end
-    local clip_suffix = clip_range ~= '' and (' [' .. clip_range .. ']') or ''
-
-    local pipeline_cmd = 'file -download -url ' .. quote_pipeline_arg(url)
-        .. ' -query ' .. quote_pipeline_arg(query)
-        .. ' | file -add -plugin hydrusnetwork -instance ' .. quote_pipeline_arg(store)
-    if clip_range ~= '' then
-        pipeline_cmd = _append_capture_metadata(pipeline_cmd, 'clip', _current_mpv_title())
-    end
-
-    _set_selected_store(store)
-    _queue_pipeline_in_repl(
-        pipeline_cmd,
-        'Queued in REPL: save to store ' .. store,
-        'REPL queue failed',
-        'download-store-save',
-        {
-            mpv_notify = {
-                success_text = 'Download completed: store ' .. store .. ' [' .. fmt .. ']' .. clip_suffix,
-                failure_text = 'Download failed: store ' .. store .. ' [' .. fmt .. ']' .. clip_suffix,
-                duration_ms = 3500,
-            },
-        }
-    )
-    _pending_download = nil
+    _queue_pending_download(nil)
 end)
 
 mp.register_script_message('medios-download-proceed-full', function()
@@ -6783,36 +6845,13 @@ mp.register_script_message('medios-download-pick-path', function()
             return
         end
 
-        local url = tostring(_pending_download.url)
-        local fmt = tostring(_pending_download.format)
-        local clip_range = trim(tostring(_pending_download.clip_range or ''))
-        local query = 'format:' .. fmt
-        if clip_range ~= '' then
-            query = query .. ',clip:' .. clip_range
+        _pending_download.folder = folder
+        _pending_download.store = ''
+        if trim(tostring(_pending_download.clip_range or '')) ~= '' then
+            _open_clip_tag_prompt()
+            return
         end
-        local clip_suffix = clip_range ~= '' and (' [' .. clip_range .. ']') or ''
-
-        local pipeline_cmd = 'file -download -url ' .. quote_pipeline_arg(url)
-            .. ' -query ' .. quote_pipeline_arg(query)
-            .. ' | file -add -plugin local -instance ' .. quote_pipeline_arg(folder)
-        if clip_range ~= '' then
-            pipeline_cmd = _append_capture_metadata(pipeline_cmd, 'clip', _current_mpv_title())
-        end
-
-        _queue_pipeline_in_repl(
-            pipeline_cmd,
-            'Queued in REPL: save to folder',
-            'REPL queue failed',
-            'download-folder-save',
-            {
-                mpv_notify = {
-                    success_text = 'Download completed: folder [' .. fmt .. ']' .. clip_suffix,
-                    failure_text = 'Download failed: folder [' .. fmt .. ']' .. clip_suffix,
-                    duration_ms = 3500,
-                },
-            }
-        )
-        _pending_download = nil
+        _queue_pending_download(nil)
     end)
 end)
 
