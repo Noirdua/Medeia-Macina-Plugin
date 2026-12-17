@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
@@ -11,11 +13,12 @@ _SERVER: Optional[ThreadingHTTPServer] = None
 _LAST_ACTIONS: List[Dict[str, Any]] = []
 _LAST_ITEMS: List[Any] = []
 _LOCK = threading.Lock()
+_JOBS: Dict[str, Dict[str, Any]] = {}
+_JOBS_LOCK = threading.Lock()
+_JOB_RUN_LOCK = threading.Lock()
 
 
 def read_settings(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    import os
-
     if config is None:
         from SYS.config import load_config
 
@@ -34,7 +37,7 @@ def read_settings(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         "enabled": enabled in {"1", "true", "yes", "on"},
         "host": host,
         "port": port,
-        "token": str(block.get("token") or "").strip(),
+        "token": str(block.get("token") or os.environ.get("MEDEIA_API_TOKEN") or "").strip(),
         "instance": str(block.get("instance") or "rpi").strip() or "rpi",
     }
 
@@ -152,12 +155,17 @@ def _row_action(table: Any, row: Any, index: int) -> Dict[str, Any]:
             tokens = []
     plugin = _row_plugin(row, table)
     profile = _plugin_profile(plugin)
+    pipe = False
     if profile.get("select") == "item":
         label = "Details"
         command = f"@{index}"
-    else:
+    elif tokens:
         label = _action_label(tokens) or "Open"
-        command = " ".join(tokens) if tokens else f"@{index}"
+        command = " ".join(tokens)
+    else:
+        pipe = True
+        label = "Add…"
+        command = f"@{index}"
     return {
         "label": label,
         "command": command,
@@ -165,6 +173,7 @@ def _row_action(table: Any, row: Any, index: int) -> Dict[str, Any]:
         "view": profile.get("select") or "command",
         "tags": bool(profile.get("tags")),
         "plugin": plugin,
+        "pipe": pipe,
     }
 
 
@@ -268,21 +277,26 @@ def _detail_payload(table: Any, items: Optional[List[Any]] = None) -> Dict[str, 
 
 
 def _table_payload() -> Dict[str, Any]:
-    from SYS.pipeline_state import get_last_result_table
+    from SYS.pipeline_state import get_last_result_items, get_last_result_table
 
-    from SYS.pipeline_state import get_last_result_items
-
-    global _LAST_ITEMS
+    global _LAST_ITEMS, _LAST_ACTIONS
     items = list(get_last_result_items() or [])
     stored_items: List[Any] = []
     table = get_last_result_table()
-    global _LAST_ACTIONS
     columns: List[str] = []
     rows: List[List[str]] = []
     actions: List[Dict[str, Any]] = []
     title = ""
     if table is None:
-        return {"title": "", "columns": columns, "rows": rows, "actions": actions}
+        _LAST_ITEMS = []
+        _LAST_ACTIONS = []
+        return {
+            "title": "",
+            "columns": columns,
+            "rows": rows,
+            "actions": actions,
+            "details": {"capabilities": {"tags": False, "select": "command"}},
+        }
     title = str(getattr(table, "title", "") or "")
     for index, row in enumerate(getattr(table, "rows", []) or [], 1):
         pairs = row.to_list() if hasattr(row, "to_list") else None
@@ -295,15 +309,20 @@ def _table_payload() -> Dict[str, Any]:
         rows.append([str(pair[1] if isinstance(pair, (list, tuple)) and len(pair) > 1 else "") for pair in pairs])
         actions.append(_row_action(table, row, index))
         payload = getattr(row, "payload", None)
-        if payload is not None:
-            stored_items.append(payload)
+        if payload is None and index - 1 < len(items):
+            payload = items[index - 1]
+        stored_items.append(payload)
         if len(rows) >= 100:
             break
-    _LAST_ITEMS = stored_items or items
+    _LAST_ITEMS = stored_items
     _LAST_ACTIONS = actions
     public = []
     for action in actions:
-        public.append({"label": action.get("label") or "Open", "command": action.get("command") or ""})
+        public.append({
+            "label": action.get("label") or "Open",
+            "command": action.get("command") or "",
+            "pipe": bool(action.get("pipe")),
+        })
     return {
         "title": title,
         "columns": columns,
@@ -388,23 +407,312 @@ def build_command(body: Dict[str, Any]) -> str:
     return command
 
 
-def run_pipeline(command: str) -> Dict[str, Any]:
-    from CLI import CLI
-    from SYS.cli_syntax import split_shell_tokens
+def _preview_pipe_labels(tokens: List[str]) -> List[str]:
+    from SYS.pipeline_executor import PipelineExecutor
 
-    text = str(command or "").strip()
-    head = text.split()[0].lstrip(".") if text else ""
-    if not (head.startswith("@") or head in {"file", "metadata", "search-file", "download-file", "add-file", "get-metadata"}):
-        raise ValueError("Command must start with file, metadata, search-file, download-file, or add-file.")
-    cli = CLI()
-    code = int(cli._run_tokens(split_shell_tokens(text)) or 0)
+    groups: List[List[str]] = []
+    current: List[str] = []
+    for token in tokens or []:
+        if str(token) == "|":
+            if current:
+                groups.append(current)
+                current = []
+            continue
+        current.append(str(token))
+    if current:
+        groups.append(current)
+    labels: List[str] = []
+    for group in groups:
+        if not group:
+            continue
+        name = group[0].replace("_", "-").lstrip(".").lower()
+        if name == "@" or name.startswith("@"):
+            continue
+        try:
+            label = PipelineExecutor._stage_progress_label(group) or name
+        except Exception:
+            label = name
+        labels.append(str(label))
+    return labels
+
+
+def _execute_tokens_payload(tokens: List[str], command_text: str) -> Dict[str, Any]:
+    from CLI import CLI
     from SYS.pipeline_state import get_last_execution_result
 
+    cli = CLI()
+    code = int(cli._run_tokens(list(tokens)) or 0)
     result = get_last_execution_result()
-    payload = {"ok": code == 0, "code": code, "command": text, "error": str(result.get("error") or ""), **_table_payload()}
+    payload = {
+        "ok": code == 0,
+        "code": code,
+        "command": command_text,
+        "error": str(result.get("error") or ""),
+        **_table_payload(),
+    }
     if not payload["ok"] and not payload["error"]:
         payload["error"] = f"Command failed ({code})"
     return payload
+
+
+def _job_snapshot(job_id: str) -> Optional[Dict[str, Any]]:
+    with _JOBS_LOCK:
+        job = _JOBS.get(job_id)
+        if not job:
+            return None
+        stages = [dict(stage) for stage in job.get("stages", []) if isinstance(stage, dict)]
+        transfers = [
+            dict(item)
+            for item in (job.get("transfers") or {}).values()
+            if isinstance(item, dict)
+        ]
+        return {
+            "ok": True,
+            "job_id": job["id"],
+            "status": job["status"],
+            "command": job.get("command") or "",
+            "error": job.get("error") or "",
+            "percent": int(job.get("percent") or 0),
+            "status_text": job.get("status_text") or "",
+            "stages": stages,
+            "transfers": transfers,
+            "created": job.get("created"),
+            "updated": job.get("updated"),
+            "result": job.get("result"),
+        }
+
+
+def _update_job_from_event(job: Dict[str, Any], payload: Dict[str, Any]) -> None:
+    if not isinstance(payload, dict):
+        return
+    event = str(payload.get("event") or "")
+    stages = job.setdefault("stages", [])
+    label = str(payload.get("pipe_label") or "")
+    index: Optional[int] = None
+    raw_index = payload.get("pipe_index")
+    if raw_index is not None:
+        try:
+            index = int(raw_index)
+        except (TypeError, ValueError):
+            index = None
+    if index is None and len(stages) == 1 and event in {
+        "pipe-begin", "pipe-percent", "pipe-emit", "pipe-finish", "status"
+    }:
+        index = 0
+    if index is not None:
+        while len(stages) <= index:
+            stages.append({
+                "index": len(stages),
+                "label": label or f"Stage {len(stages) + 1}",
+                "status": "",
+                "percent": 0,
+                "done": 0,
+                "total": 0,
+                "state": "queued",
+            })
+        stage = stages[index]
+        if label:
+            stage["label"] = label
+        if event == "pipe-begin":
+            stage["state"] = "running"
+            stage["percent"] = 0
+            stage["done"] = 0
+            stage["total"] = int(payload.get("total_items") or 1)
+            job["status_text"] = stage["label"]
+        elif event == "pipe-percent":
+            pct = max(0, min(100, int(payload.get("percent") or 0)))
+            stage["percent"] = pct
+            stage["state"] = "done" if pct >= 100 else "running"
+        elif event == "status":
+            text = str(payload.get("text") or "").strip()
+            stage["status"] = text
+            stage["state"] = "running"
+            if text:
+                job["status_text"] = text
+        elif event == "pipe-emit":
+            done = int(payload.get("completed") or (int(stage.get("done") or 0) + 1))
+            total = int(payload.get("total") or stage.get("total") or 1)
+            stage["done"] = done
+            stage["total"] = total
+            stage["percent"] = max(0, min(100, int(round(done * 100 / max(1, total)))))
+        elif event == "pipe-finish":
+            stage["state"] = "done"
+            stage["percent"] = 100
+            stage["status"] = ""
+    if event in {"transfer-begin", "transfer", "transfer-finish"}:
+        key = str(payload.get("label") or "transfer")
+        transfers = job.setdefault("transfers", {})
+        if event == "transfer-begin":
+            transfers[key] = {
+                "label": key,
+                "completed": 0,
+                "total": int(payload.get("total") or 0),
+                "percent": 0,
+                "state": "running",
+            }
+        else:
+            item = transfers.setdefault(key, {
+                "label": key,
+                "completed": 0,
+                "total": 0,
+                "percent": 0,
+                "state": "running",
+            })
+            if payload.get("completed") is not None:
+                item["completed"] = int(payload.get("completed") or 0)
+            if payload.get("total"):
+                item["total"] = int(payload.get("total") or 0)
+            if item.get("total"):
+                item["percent"] = max(0, min(100, int(round(item["completed"] * 100 / item["total"]))))
+            elif payload.get("percent") is not None:
+                item["percent"] = max(0, min(100, int(payload.get("percent") or 0)))
+            if event == "transfer-finish":
+                item["state"] = "done"
+                item["percent"] = 100
+    if stages:
+        job["percent"] = int(round(sum(float(stage.get("percent") or 0) for stage in stages) / len(stages)))
+    elif payload.get("percent") is not None:
+        job["percent"] = max(0, min(100, int(payload.get("percent") or 0)))
+    job["updated"] = time.time()
+
+
+def _run_job(job_id: str, tokens: List[str], command_text: str, rehydrate: bool) -> None:
+    with _JOB_RUN_LOCK:
+        with _JOBS_LOCK:
+            job = _JOBS.get(job_id)
+            if not job:
+                return
+            job["status"] = "running"
+            job["started"] = time.time()
+            job["updated"] = job["started"]
+            if str(job.get("status_text") or "") in {"", "Queued"}:
+                job["status_text"] = "Starting…"
+        from SYS import pipeline as pipeline_ctx
+
+        def on_event(payload: Dict[str, Any]) -> None:
+            with _JOBS_LOCK:
+                target = _JOBS.get(job_id)
+                if target is not None:
+                    _update_job_from_event(target, payload)
+                    target["result"] = None
+
+        try:
+            if hasattr(pipeline_ctx, "set_progress_event_callback"):
+                pipeline_ctx.set_progress_event_callback(on_event)
+            if rehydrate:
+                try:
+                    pipeline_ctx.set_last_result_items_only(list(_LAST_ITEMS))
+                except Exception:
+                    pass
+            payload = _execute_tokens_payload(tokens, command_text)
+            with _JOBS_LOCK:
+                target = _JOBS.get(job_id)
+                if target is not None:
+                    target["result"] = payload
+                    ok = bool(payload.get("ok"))
+                    target["status"] = "completed" if ok else "failed"
+                    target["error"] = "" if ok else str(payload.get("error") or "Command failed")
+                    target["status_text"] = "Completed" if ok else (target["error"] or "Failed")
+                    stages = target.get("stages", [])
+                    if ok:
+                        target["percent"] = 100
+                        for stage in stages:
+                            stage["state"] = "done"
+                            stage["percent"] = 100
+                            stage["status"] = ""
+                    else:
+                        target["percent"] = min(99, int(target.get("percent") or 0))
+                        for stage in stages:
+                            if stage.get("state") != "done":
+                                stage["state"] = "failed"
+                        if stages and stages[-1].get("state") == "done":
+                            stages[-1]["state"] = "failed"
+                    target["finished"] = time.time()
+                    target["updated"] = target["finished"]
+        except Exception as exc:
+            with _JOBS_LOCK:
+                target = _JOBS.get(job_id)
+                if target is not None:
+                    target["status"] = "failed"
+                    target["error"] = str(exc)
+                    target["status_text"] = str(exc)
+                    target["finished"] = time.time()
+                    target["updated"] = target["finished"]
+        finally:
+            try:
+                if hasattr(pipeline_ctx, "set_progress_event_callback"):
+                    pipeline_ctx.set_progress_event_callback(None)
+            except Exception:
+                pass
+
+
+def _start_job(command_text: str, tokens: List[str], *, rehydrate: bool = False) -> Dict[str, Any]:
+    labels = _preview_pipe_labels(tokens)
+    now = time.time()
+    job_id = uuid.uuid4().hex[:12]
+    job = {
+        "id": job_id,
+        "status": "queued",
+        "command": command_text,
+        "error": "",
+        "percent": 0,
+        "status_text": "Queued",
+        "created": now,
+        "updated": now,
+        "started": None,
+        "finished": None,
+        "stages": [
+            {
+                "index": index,
+                "label": label,
+                "status": "",
+                "percent": 0,
+                "done": 0,
+                "total": 0,
+                "state": "queued",
+            }
+            for index, label in enumerate(labels)
+        ],
+        "transfers": {},
+        "result": None,
+    }
+    with _JOBS_LOCK:
+        done_jobs = [key for key, value in _JOBS.items() if value.get("status") in {"completed", "failed"}]
+        if len(done_jobs) > 20:
+            for key in sorted(done_jobs, key=lambda k: _JOBS[k].get("updated") or 0)[: len(done_jobs) - 20]:
+                _JOBS.pop(key, None)
+        _JOBS[job_id] = job
+    thread = threading.Thread(
+        target=_run_job,
+        args=(job_id, list(tokens), command_text, rehydrate),
+        daemon=True,
+        name=f"medeia-job-{job_id}",
+    )
+    thread.start()
+    snapshot = _job_snapshot(job_id) or {"ok": True, "job_id": job_id}
+    return snapshot
+
+
+def _allowed_command_heads() -> set[str]:
+    import cmdlet
+
+    try:
+        cmdlet.ensure_cmdlet_modules_loaded()
+    except Exception:
+        pass
+    return {str(name).replace("_", "-").lower() for name in cmdlet.REGISTRY.keys()}
+
+
+def run_pipeline(command: str) -> Dict[str, Any]:
+    from SYS.cli_syntax import tokenize_command
+
+    text = str(command or "").strip()
+    head = text.split()[0] if text else ""
+    normalized = head.replace("_", "-").lower()
+    bare = normalized.lstrip(".")
+    if not head.startswith("@") and normalized not in _allowed_command_heads() and bare not in _allowed_command_heads():
+        raise ValueError(f"Unknown Medeia command: {head}")
+    return _start_job(text, tokenize_command(text))
 
 
 def _show_item(item: Any, index: int) -> Dict[str, Any]:
@@ -496,12 +804,28 @@ def edit_tags(body: Dict[str, Any]) -> Dict[str, Any]:
         _quote("hash:%s" % file_hash),
         _quote(",".join(clean)),
     )
-    result = run_pipeline(command)
+    from SYS.cli_syntax import tokenize_command
+
+    result = _execute_tokens_payload(tokenize_command(command), command)
     if not result.get("ok"):
         return result
     shown = _show_item({"hash": file_hash, "hash_hex": file_hash, "instance": instance, "plugin": "hydrusnetwork"}, 1)
     shown["command"] = command
     return shown
+
+
+def pipe_row(index: int, action: str, plugin: str, instance: str) -> Dict[str, Any]:
+    if index < 1 or index > len(_LAST_ITEMS):
+        raise ValueError("Choose a row from the current table.")
+    act = str(action or "add").strip().lower()
+    if act != "add":
+        raise ValueError("Only add is supported as a pipe follow-up.")
+    target_plugin = str(plugin or "hydrusnetwork").strip() or "hydrusnetwork"
+    tokens = [f"@{index}", "|", "file", "-add", "-plugin", target_plugin]
+    instance_name = str(instance or "").strip()
+    if instance_name:
+        tokens.extend(["-instance", instance_name])
+    return _start_job(" ".join(tokens), tokens, rehydrate=True)
 
 
 def select_row(index: int) -> Dict[str, Any]:
@@ -514,17 +838,7 @@ def select_row(index: int) -> Dict[str, Any]:
     if item is not None and view == "item":
         return _show_item(item, index)
     if tokens:
-        from CLI import CLI
-        from SYS.pipeline_state import get_last_execution_result
-
-        cli = CLI()
-        code = int(cli._run_tokens(list(tokens)) or 0)
-        result = get_last_execution_result()
-        command = " ".join(tokens)
-        payload = {"ok": code == 0, "code": code, "command": command, "error": str(result.get("error") or ""), **_table_payload()}
-        if not payload["ok"] and not payload["error"]:
-            payload["error"] = f"Command failed ({code})"
-        return payload
+        return _execute_tokens_payload(tokens, " ".join(tokens))
     raise ValueError("That row has no follow-up action.")
 
 
@@ -535,15 +849,17 @@ class Handler(BaseHTTPRequestHandler):
         return
 
     def _send(self, status: int, payload: Dict[str, Any]) -> None:
-        body = json.dumps(payload).encode("utf-8")
+        body = b"" if status == 204 else json.dumps(payload).encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        if status != 204:
+            self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "content-type, x-medeia-token")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.end_headers()
-        self.wfile.write(body)
+        if body:
+            self.wfile.write(body)
 
     def _authorized(self) -> bool:
         token = str(self.settings.get("token") or "")
@@ -556,6 +872,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path.startswith("/job/"):
+            if not self._authorized():
+                self._send(401, {"ok": False, "error": "Bad token"})
+                return
+            snapshot = _job_snapshot(path.split("/", 2)[2])
+            if snapshot is None:
+                self._send(404, {"ok": False, "error": "Unknown job."})
+                return
+            self._send(200, snapshot)
+            return
         if path == "/catalog":
             if not self._authorized():
                 self._send(401, {"ok": False, "error": "Bad token"})
@@ -577,11 +903,12 @@ class Handler(BaseHTTPRequestHandler):
             "pid": os.getpid(),
             "instance": self.settings.get("instance") or "rpi",
             "instances": _instances(config),
+            "auth": bool(str(self.settings.get("token") or "")),
         })
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
-        if path not in {"/probe", "/run", "/select", "/tags"}:
+        if path not in {"/probe", "/run", "/select", "/tags", "/pipe"}:
             self._send(404, {"ok": False, "error": "Not found"})
             return
         if not self._authorized():
@@ -605,6 +932,14 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/tags":
                 self._send(200, edit_tags(body))
                 return
+            if path == "/pipe":
+                self._send(200, pipe_row(
+                    int(body.get("index") or 0),
+                    str(body.get("action") or "add"),
+                    str(body.get("plugin") or ""),
+                    str(body.get("instance") or ""),
+                ))
+                return
             if path == "/select":
                 self._send(200, select_row(int(body.get("index") or 0)))
                 return
@@ -612,8 +947,10 @@ class Handler(BaseHTTPRequestHandler):
             if not command:
                 command = build_command(body)
             self._send(200, run_pipeline(command))
+        except ValueError as exc:
+            self._send(400, {"ok": False, "error": str(exc)})
         except Exception as exc:
-            self._send(502, {"ok": False, "error": str(exc)})
+            self._send(500, {"ok": False, "error": str(exc)})
 
 
 def _api_already_running(port: int) -> bool:
