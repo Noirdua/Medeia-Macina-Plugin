@@ -3092,7 +3092,93 @@ mp.register_script_message('medeia-pipeline-event', function(json)
     )
 end)
 
-local function _start_screenshot_store_save(store, out_path, tags)
+local function _is_generic_media_title(text)
+    local value = trim(tostring(text or ''))
+    local lower = value:lower()
+    if value == '' or lower == 'medeia' or lower == 'no file' or lower == 'memory://' then
+        return true
+    end
+    if lower == 'screenshot' or lower == 'clip' or lower == 'unknown' then
+        return true
+    end
+    if lower:match('^hydrus[_ ]file') or lower:match('^hydrus_') then
+        return true
+    end
+    if lower:match('^https?://') or lower:match('^%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x%x$') then
+        return true
+    end
+    return false
+end
+
+local function _current_mpv_title()
+    local candidates = {}
+    local function add_candidate(value)
+        local text = trim(tostring(value or ''))
+        if text ~= '' then
+            candidates[#candidates + 1] = text
+        end
+    end
+    add_candidate(mp.get_property('force-media-title'))
+    local playlist = mp.get_property_native('playlist') or {}
+    local pos = (mp.get_property_number('playlist-pos') or 0) + 1
+    local item = playlist[pos]
+    if type(item) == 'table' then
+        add_candidate(item.title)
+    end
+    add_candidate(mp.get_property('media-title'))
+    add_candidate(mp.get_property('metadata/title'))
+    add_candidate(mp.get_property('metadata/icy-title'))
+    for _, candidate in ipairs(candidates) do
+        if not _is_generic_media_title(candidate) then
+            return candidate
+        end
+    end
+    return ''
+end
+
+local function _tag_safe_title(title)
+    title = trim(tostring(title or '')):gsub('[\r\n]', ' '):gsub(',', ' - ')
+    title = trim(title)
+    if _is_generic_media_title(title) then
+        return ''
+    end
+    return title
+end
+
+local function _capture_tags(kind, title, extra_tags)
+    local tags = { 'type:' .. tostring(kind or 'screenshot') }
+    local safe_title = _tag_safe_title(title)
+    if safe_title ~= '' then
+        tags[#tags + 1] = 'title:' .. safe_title
+    end
+    for _, tag in ipairs(_normalize_tag_list(extra_tags)) do
+        local key = tag:lower()
+        local replaced = false
+        for index, existing in ipairs(tags) do
+            if existing:lower() == key or (key:match('^title:') and existing:lower():match('^title:')) then
+                if key:match('^title:') then
+                    tags[index] = tag
+                end
+                replaced = true
+                break
+            end
+        end
+        if not replaced then
+            tags[#tags + 1] = tag
+        end
+    end
+    return tags
+end
+
+local function _append_capture_metadata(cmd, kind, title, extra_tags)
+    local tags = _capture_tags(kind, title, extra_tags)
+    if #tags == 0 then
+        return cmd
+    end
+    return cmd .. ' | metadata -add -tag ' .. quote_pipeline_arg(table.concat(tags, ','))
+end
+
+local function _start_screenshot_store_save(store, out_path, tags, title)
     store = _normalize_store_name(store)
     out_path = _normalize_fs_path(out_path)
     if store == '' or out_path == '' then
@@ -3101,7 +3187,7 @@ local function _start_screenshot_store_save(store, out_path, tags)
     end
 
     local is_named_store = _is_cached_store_name(store)
-    local tag_list = _normalize_tag_list(tags)
+    local tag_list = _capture_tags('screenshot', title, tags)
     local screenshot_url = trim(tostring((_current_url_for_web_actions and _current_url_for_web_actions()) or M._read_user_data_text(CURRENT_WEB_URL_PROP) or ''))
     if screenshot_url == '' or not screenshot_url:match('^https?://') then
         screenshot_url = ''
@@ -3118,11 +3204,8 @@ local function _start_screenshot_store_save(store, out_path, tags)
         _set_selected_store(store)
     end
 
-    local tag_suffix = (#tag_list > 0) and (' | tags: ' .. tostring(#tag_list)) or ''
-    if #tag_list > 0 then
-        local tag_string = table.concat(tag_list, ',')
-        cmd = cmd .. ' | metadata -add -tag ' .. quote_pipeline_arg(tag_string)
-    end
+    local tag_suffix = ' | tags: ' .. tostring(#tag_list)
+    cmd = cmd .. ' | metadata -add -tag ' .. quote_pipeline_arg(table.concat(tag_list, ','))
 
     local queue_target = is_named_store and ('store ' .. store) or 'folder'
     local success_text = is_named_store and ('Screenshot saved to store: ' .. store .. tag_suffix) or ('Screenshot saved to folder' .. tag_suffix)
@@ -3152,8 +3235,9 @@ local function _commit_pending_screenshot(tags)
     end
     local store = tostring(_pending_screenshot.store or '')
     local out_path = tostring(_pending_screenshot.path or '')
+    local title = tostring(_pending_screenshot.title or '')
     _pending_screenshot = nil
-    _start_screenshot_store_save(store, out_path, tags)
+    _start_screenshot_store_save(store, out_path, tags, title)
 end
 
 local function _apply_screenshot_tag_query(query)
@@ -3161,14 +3245,14 @@ local function _apply_screenshot_tag_query(query)
     _commit_pending_screenshot(_normalize_tag_list(query))
 end
 
-local function _open_screenshot_tag_prompt(store, out_path)
+local function _open_screenshot_tag_prompt(store, out_path, title)
     store = _normalize_store_name(store)
     out_path = _normalize_fs_path(out_path)
     if store == '' or out_path == '' then
         return
     end
 
-    _pending_screenshot = { store = store, path = out_path }
+    _pending_screenshot = { store = store, path = out_path, title = title or _current_mpv_title() }
 
     if not ensure_uosc_loaded() then
         _commit_pending_screenshot(nil)
@@ -3279,7 +3363,7 @@ local function _capture_screenshot()
     local time = mp.get_property_number('time-pos') or mp.get_property_number('time') or 0
     local label = _format_time_label(time)
 
-    local raw_title = trim(tostring(mp.get_property('media-title') or ''))
+    local raw_title = _current_mpv_title()
     local raw_path = tostring(mp.get_property('path') or '')
     if raw_title == '' then
         raw_title = 'screenshot'
@@ -3341,7 +3425,7 @@ local function _capture_screenshot()
         end
 
         if store_count > 1 then
-            _pending_screenshot = { path = out_path }
+            _pending_screenshot = { path = out_path, title = raw_title }
             _open_store_picker_for_pending_screenshot()
             return
         end
@@ -3351,12 +3435,12 @@ local function _capture_screenshot()
         end
 
         if selected_store == '' then
-            _pending_screenshot = { path = out_path }
+            _pending_screenshot = { path = out_path, title = raw_title }
             _open_store_picker_for_pending_screenshot()
             return
         end
 
-        _open_screenshot_tag_prompt(selected_store, out_path)
+        _open_screenshot_tag_prompt(selected_store, out_path, raw_title)
     end
 
     if not _store_cache_loaded then
@@ -3387,7 +3471,8 @@ mp.register_script_message('medeia-image-screenshot-pick-store', function(json)
     end
 
     local out_path = tostring(_pending_screenshot.path or '')
-    _open_screenshot_tag_prompt(store, out_path)
+    local title = tostring(_pending_screenshot.title or '')
+    _open_screenshot_tag_prompt(store, out_path, title)
 end)
 
 mp.register_script_message('medeia-image-screenshot-pick-path', function()
@@ -3405,7 +3490,8 @@ mp.register_script_message('medeia-image-screenshot-pick-path', function()
         end
 
         local out_path = tostring(_pending_screenshot.path or '')
-        _open_screenshot_tag_prompt(folder, out_path)
+        local title = tostring(_pending_screenshot.title or '')
+        _open_screenshot_tag_prompt(folder, out_path, title)
     end)
 end)
 
@@ -6632,6 +6718,9 @@ mp.register_script_message('medios-download-pick-store', function(json)
     local pipeline_cmd = 'file -download -url ' .. quote_pipeline_arg(url)
         .. ' -query ' .. quote_pipeline_arg(query)
         .. ' | file -add -plugin hydrusnetwork -instance ' .. quote_pipeline_arg(store)
+    if clip_range ~= '' then
+        pipeline_cmd = _append_capture_metadata(pipeline_cmd, 'clip', _current_mpv_title())
+    end
 
     _set_selected_store(store)
     _queue_pipeline_in_repl(
@@ -6698,6 +6787,9 @@ mp.register_script_message('medios-download-pick-path', function()
         local pipeline_cmd = 'file -download -url ' .. quote_pipeline_arg(url)
             .. ' -query ' .. quote_pipeline_arg(query)
             .. ' | file -add -plugin local -instance ' .. quote_pipeline_arg(folder)
+        if clip_range ~= '' then
+            pipeline_cmd = _append_capture_metadata(pipeline_cmd, 'clip', _current_mpv_title())
+        end
 
         _queue_pipeline_in_repl(
             pipeline_cmd,
@@ -6995,7 +7087,7 @@ local function _start_trim_with_range(range)
     end
     _lua_log('trim: stream=' .. tostring(stream))
 
-    local title = trim(tostring(mp.get_property('media-title') or ''))
+    local title = _current_mpv_title()
     if title == '' then
         title = 'clip'
     end
@@ -7035,6 +7127,7 @@ local function _start_trim_with_range(range)
                 ' -query ' .. quote_pipeline_arg('hash:' .. store_hash.hash) ..
                 ' | file -add -plugin hydrusnetwork -instance ' .. quote_pipeline_arg(selected_store) ..
                 ' -path ' .. quote_pipeline_arg((tostring(output_path):gsub('\\', '/'))) ..
+                ' | metadata -add -tag ' .. quote_pipeline_arg(table.concat(_capture_tags('clip', title), ',')) ..
                 ' | metadata -relationship -add -instance ' .. quote_pipeline_arg(selected_store) ..
                 ' -king ' .. quote_pipeline_arg(store_hash.hash)
         else
@@ -7043,6 +7136,7 @@ local function _start_trim_with_range(range)
                 ' -query ' .. quote_pipeline_arg('hash:' .. store_hash.hash) ..
                 ' | file -add -plugin hydrusnetwork -instance ' .. quote_pipeline_arg(store_hash.store) ..
                 ' -path ' .. quote_pipeline_arg((tostring(output_path):gsub('\\', '/'))) ..
+                ' | metadata -add -tag ' .. quote_pipeline_arg(table.concat(_capture_tags('clip', title), ',')) ..
                 ' | metadata -relationship -add -instance ' .. quote_pipeline_arg(store_hash.store) ..
                 ' -king ' .. quote_pipeline_arg(store_hash.hash)
         end
@@ -7053,7 +7147,8 @@ local function _start_trim_with_range(range)
             _lua_log('trim: building file -add command to selected_store=' .. selected_store)
             -- Don't add title if empty - the file path will be used as title by default
             pipeline_cmd = 'file -add -plugin hydrusnetwork -instance ' .. quote_pipeline_arg(selected_store) ..
-                ' -path ' .. quote_pipeline_arg((tostring(output_path):gsub('\\', '/')))
+                ' -path ' .. quote_pipeline_arg((tostring(output_path):gsub('\\', '/'))) ..
+                ' | metadata -add -tag ' .. quote_pipeline_arg(table.concat(_capture_tags('clip', title), ','))
             _lua_log('trim: pipeline_cmd=' .. pipeline_cmd)
         else
             mp.osd_message('Trim complete: ' .. output_path, 5)
