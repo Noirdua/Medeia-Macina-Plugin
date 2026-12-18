@@ -69,6 +69,229 @@ class HydrusNetwork(Plugin):
     def config_helper_text(self) -> str:
         return "Hydrus uses plugin.hydrusnetwork instances. This plugin delegates to those configured Hydrus instances."
 
+    def _probe_hydrus_instance(
+        self,
+        instance_name: str,
+        url: str,
+        api_key: str,
+        *,
+        timeout: float = 5.0,
+    ) -> Dict[str, Any]:
+        import httpx
+        from API.httpx_shared import get_shared_httpx_client
+
+        name = str(instance_name or "default").strip() or "default"
+        raw_url = str(url or "").strip()
+        key = str(api_key or "").strip()
+        if not raw_url:
+            return {"instance": name, "ok": False, "detail": "URL is required."}
+        if not key:
+            return {"instance": name, "ok": False, "detail": "API key is required."}
+        base_url = raw_url if "://" in raw_url else f"http://{raw_url}"
+        base_url = base_url.rstrip("/")
+        parsed = urlparse(base_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return {"instance": name, "ok": False, "detail": f"Invalid URL: {raw_url}"}
+
+        def _error_text(response: Any) -> str:
+            try:
+                payload = response.json()
+                if isinstance(payload, dict):
+                    for field in ("error", "message"):
+                        value = payload.get(field)
+                        if value:
+                            return str(value)
+            except Exception:
+                pass
+            try:
+                text = str(response.text or "").strip()
+            except Exception:
+                text = ""
+            return text[:300]
+
+        try:
+            client = get_shared_httpx_client(timeout=max(1.0, float(timeout)), verify_ssl=False)
+        except Exception:
+            client = httpx.Client(timeout=max(1.0, float(timeout)), verify=False, follow_redirects=True)
+        try:
+            version_resp = client.get(f"{base_url}/api_version", follow_redirects=True)
+        except Exception as exc:
+            return {"instance": name, "ok": False, "url": base_url, "detail": f"Could not connect to {base_url}: {exc}"}
+        if version_resp.status_code >= 400:
+            extra = _error_text(version_resp)
+            suffix = f" — {extra}" if extra else ""
+            return {
+                "instance": name,
+                "ok": False,
+                "url": base_url,
+                "detail": f"Hydrus /api_version returned HTTP {version_resp.status_code}{suffix}",
+            }
+        try:
+            version_payload = version_resp.json()
+        except Exception:
+            return {"instance": name, "ok": False, "url": base_url, "detail": "Hydrus /api_version returned invalid JSON."}
+        if not isinstance(version_payload, dict):
+            return {
+                "instance": name,
+                "ok": False,
+                "url": base_url,
+                "detail": "Hydrus /api_version returned an unexpected response.",
+            }
+
+        try:
+            verify_resp = client.get(
+                f"{base_url}/verify_access_key",
+                headers={"Hydrus-Client-API-Access-Key": key},
+                follow_redirects=True,
+            )
+        except Exception as exc:
+            return {"instance": name, "ok": False, "url": base_url, "detail": f"Could not verify API key at {base_url}: {exc}"}
+        if verify_resp.status_code in {400, 401, 403}:
+            extra = _error_text(verify_resp)
+            suffix = f" — {extra}" if extra else ""
+            return {
+                "instance": name,
+                "ok": False,
+                "url": base_url,
+                "detail": f"API key was rejected (HTTP {verify_resp.status_code}){suffix}",
+            }
+        if verify_resp.status_code >= 400:
+            extra = _error_text(verify_resp)
+            suffix = f" — {extra}" if extra else ""
+            return {
+                "instance": name,
+                "ok": False,
+                "url": base_url,
+                "detail": f"Hydrus /verify_access_key returned HTTP {verify_resp.status_code}{suffix}",
+            }
+        try:
+            verify_payload = verify_resp.json()
+        except Exception:
+            return {"instance": name, "ok": False, "url": base_url, "detail": "Hydrus /verify_access_key returned invalid JSON."}
+        if not isinstance(verify_payload, dict):
+            return {
+                "instance": name,
+                "ok": False,
+                "url": base_url,
+                "detail": "Hydrus /verify_access_key returned an unexpected response.",
+            }
+
+        api_version = version_payload.get("version") or version_payload.get("api_version") or ""
+        hydrus_version = version_payload.get("hydrus_version") or ""
+        if hydrus_version and api_version:
+            detail = f"Connected — Hydrus {hydrus_version} (API v{api_version})"
+        elif api_version:
+            detail = f"Connected — Hydrus API v{api_version}"
+        elif hydrus_version:
+            detail = f"Connected — Hydrus {hydrus_version}"
+        else:
+            detail = "Connected — API key verified."
+        return {
+            "instance": name,
+            "ok": True,
+            "url": base_url,
+            "detail": detail,
+            "api_version": api_version,
+            "hydrus_version": hydrus_version,
+        }
+
+    def test_connection(
+        self,
+        *,
+        instance: Optional[str] = None,
+        values: Optional[Dict[str, Any]] = None,
+        timeout: float = 5.0,
+    ) -> Dict[str, Any]:
+        values_map: Dict[str, Any] = {}
+        if isinstance(values, dict):
+            for raw_key, raw_value in values.items():
+                values_map[str(raw_key or "").strip().lower()] = raw_value
+        url_provided = "url" in values_map
+        api_provided = "api" in values_map
+        configured = self._configured_store_entries()
+        wanted = str(instance or "").strip()
+        targets: List[Tuple[str, str, str]] = []
+        if wanted:
+            match = next(
+                (dict(entry) for name, entry in configured if str(name).lower() == wanted.lower()),
+                None,
+            )
+            entry = match or {}
+            url_val = values_map.get("url") if url_provided else entry.get("URL")
+            api_raw = values_map.get("api") if api_provided else None
+            api_val = str(api_raw or "").strip() or str(entry.get("API") or "").strip()
+            targets.append((wanted, str(url_val or "").strip(), api_val))
+        else:
+            for name, entry in configured:
+                targets.append((
+                    name,
+                    str(entry.get("URL") or "").strip(),
+                    str(entry.get("API") or "").strip(),
+                ))
+            if not targets and (url_provided or api_provided):
+                targets.append((
+                    "default",
+                    str(values_map.get("url") or "").strip(),
+                    str(values_map.get("api") or "").strip(),
+                ))
+        if not targets:
+            return {
+                "ok": False,
+                "plugin": self.name,
+                "status": "missing",
+                "detail": "No Hydrus instances are configured.",
+                "instances": [],
+            }
+        results = [
+            self._probe_hydrus_instance(name, url, api_key, timeout=timeout)
+            for name, url, api_key in targets
+        ]
+        ok = all(bool(item.get("ok")) for item in results)
+        if len(results) == 1:
+            detail = str(results[0].get("detail") or "")
+        elif ok:
+            detail = f"All {len(results)} Hydrus instances connected."
+        else:
+            detail = "; ".join(
+                f"{item.get('instance')}: {item.get('detail')}"
+                for item in results
+                if not item.get("ok")
+            )
+        return {
+            "ok": ok,
+            "plugin": self.name,
+            "status": "ok" if ok else "error",
+            "detail": detail,
+            "instances": results,
+        }
+
+    def status_summary(self) -> Dict[str, Any]:
+        result = self.test_connection(timeout=2.5)
+        raw_instances = result.get("instances")
+        instances = raw_instances if isinstance(raw_instances, list) else []
+        names = [
+            str(item.get("instance") or "").strip()
+            for item in instances
+            if isinstance(item, dict) and str(item.get("instance") or "").strip()
+        ]
+        if not instances:
+            return {
+                "status": "DISABLED",
+                "name": self.label,
+                "plugin": self.name,
+                "detail": "Not configured",
+                "instances": [],
+            }
+        ok = bool(result.get("ok"))
+        return {
+            "status": "ENABLED" if ok else "DISABLED",
+            "name": self.label,
+            "plugin": self.name,
+            "detail": str(result.get("detail") or ("Connected" if ok else "Connection failed")),
+            "instances": names,
+            "instance": names[0] if len(names) == 1 else "",
+        }
+
     def extract_query_arguments(self, query: str) -> Tuple[str, Dict[str, Any]]:
         from SYS.utils import split_instance_names
 
