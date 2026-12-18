@@ -283,6 +283,28 @@ def _text_hits_excludes(title: str, tags: Sequence[Any], excludes: Sequence[str]
     return False
 
 
+def _known_urls_from_meta(meta: Dict[str, Any]) -> list[str]:
+    raw = meta.get("known_urls") or meta.get("urls") or meta.get("url") or []
+    urls: list[str] = []
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text:
+            urls.append(text)
+    elif isinstance(raw, (list, tuple)):
+        for item in raw:
+            text = str(item or "").strip()
+            if text:
+                urls.append(text)
+    out: list[str] = []
+    seen: set[str] = set()
+    for url in urls:
+        if url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+    return out
+
+
 def _resolve_ext_from_meta(meta: Dict[str, Any], mime_type: Optional[str]) -> str:
     ext = ""
     for key in ("ext", "file_ext", "extension", "file_extension"):
@@ -1765,10 +1787,9 @@ class HydrusStoreOperations:
                                 if wildcard_globs and not _tags_match_globs(all_tags, wildcard_globs):
                                     continue
 
-                                # Use known URLs (source URLs) from Hydrus if available (matches get-url cmdlet)
-                                item_url = meta.get("known_urls") or meta.get("urls") or meta.get("url") or []
-                                if not item_url:
-                                    item_url = meta.get("file_url") or f"{self.URL.rstrip('/')}/view_file?hash={hash_hex}"
+                                # Source URLs from Hydrus (known URLs) plus fallback view_file URL.
+                                source_urls = _known_urls_from_meta(meta)
+                                item_url: Any = source_urls or meta.get("file_url") or f"{self.URL.rstrip('/')}/view_file?hash={hash_hex}"
                                 if isinstance(item_url, str) and "/view_file" in item_url:
                                     item_url = self._append_access_key(item_url)
 
@@ -1776,6 +1797,7 @@ class HydrusStoreOperations:
                                     {
                                         "hash": hash_hex,
                                         "url": item_url,
+                                        "known_urls": source_urls,
                                         "name": title,
                                         "title": title,
                                         "size": size,
@@ -1883,10 +1905,9 @@ class HydrusStoreOperations:
                 # Just include what the tag search returned
                 has_namespace = ":" in query_lower
 
-                # Use known URLs (source URLs) from Hydrus if available (matches get-url cmdlet)
-                item_url = meta.get("known_urls") or meta.get("urls") or meta.get("url") or []
-                if not item_url:
-                    item_url = meta.get("file_url") or f"{self.URL.rstrip('/')}/view_file?hash={hash_hex}"
+                # Source URLs from Hydrus (known URLs) plus fallback view_file URL.
+                source_urls = _known_urls_from_meta(meta)
+                item_url: Any = source_urls or meta.get("file_url") or f"{self.URL.rstrip('/')}/view_file?hash={hash_hex}"
                 if isinstance(item_url, str) and "/view_file" in item_url:
                     item_url = self._append_access_key(item_url)
 
@@ -1899,6 +1920,7 @@ class HydrusStoreOperations:
                         {
                             "hash": hash_hex,
                             "url": item_url,
+                            "known_urls": source_urls,
                             "name": title,
                             "title": title,
                             "size": size,
@@ -1931,6 +1953,7 @@ class HydrusStoreOperations:
                             {
                                 "hash": hash_hex,
                                 "url": item_url,
+                                "known_urls": source_urls,
                                 "name": title,
                                 "title": title,
                                 "size": size,
@@ -2586,9 +2609,13 @@ class HydrusStoreOperations:
 
             return {
                 "hash": file_hash,
+                "path": self.build_file_url(file_hash) or "",
+                "file_id": meta.get("file_id"),
                 "title": title,
                 "ext": ext,
                 "size": size_int,
+                "width": meta.get("width"),
+                "height": meta.get("height"),
                 "mime": mime_type,
                 "hydrus_mime": mime_val,
                 "filetype_human": filetype_human,

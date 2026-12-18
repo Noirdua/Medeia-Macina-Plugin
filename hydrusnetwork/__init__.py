@@ -45,7 +45,10 @@ class HydrusNetwork(Plugin):
     URL = ("hydrus://",)
     EXPOSE_AS_FILE_PROVIDER = True
     MULTI_INSTANCE = True
-    ITEM_DETAIL_FIELDS = (("File ID", "file_id", "Hash"),)
+    ITEM_DETAIL_FIELDS = (
+        ("File ID", "file_id", "Hash"),
+        ("MIME", "mime", "Hash"),
+    )
     SUPPORTED_CMDLETS = frozenset({
         "add-file", "delete-file", "download-file", "get-file", "get-metadata",
         "tag",
@@ -68,6 +71,15 @@ class HydrusNetwork(Plugin):
 
     def config_helper_text(self) -> str:
         return "Hydrus uses plugin.hydrusnetwork instances. This plugin delegates to those configured Hydrus instances."
+
+    def item_detail_fields(self, item: Any) -> List[Tuple[str, Any, str]]:
+        rows = list(super().item_detail_fields(item))
+        metadata = self.item_metadata(item)
+        width = metadata.get("width")
+        height = metadata.get("height")
+        if width and height:
+            rows.append(("Dimensions", f"{width}×{height}", "Hash"))
+        return rows
 
     def _probe_hydrus_instance(
         self,
@@ -1220,20 +1232,40 @@ class HydrusNetwork(Plugin):
         tags = row.get("tag") or row.get("tags") or []
         tag_list = [str(item) for item in tags if isinstance(item, str)] if isinstance(tags, list) else []
         tag_text = self._build_tag_column_text(tag_list)
-        playable_url = self.build_file_url(file_hash, store_name=store_name) or row.get("url") or ""
+        raw_known_urls = row.get("known_urls")
+        if raw_known_urls is None:
+            raw_url = row.get("url")
+            if isinstance(raw_url, list):
+                source_urls = [str(item).strip() for item in raw_url if str(item or "").strip()]
+            elif (
+                isinstance(raw_url, str)
+                and raw_url.strip()
+                and "/view_file" not in raw_url
+                and "/get_files/" not in raw_url
+            ):
+                source_urls = [raw_url.strip()]
+            else:
+                source_urls = []
+        elif isinstance(raw_known_urls, list):
+            source_urls = [str(item).strip() for item in raw_known_urls if str(item or "").strip()]
+        else:
+            source_urls = [str(raw_known_urls).strip()] if str(raw_known_urls or "").strip() else []
+        playable_url = self.build_file_url(file_hash, store_name=store_name) or ""
         selection_url = f"hydrus://{store_name}/{file_hash}"
+        result_path = playable_url or selection_url
         selection_args, selection_action = build_hash_store_selection(file_hash, store_name)
         metadata = {
             "provider": self.name,
             "store": store_name,
             "hash": file_hash,
             "hash_hex": file_hash,
+            "path": result_path,
             "hydrus_url": playable_url,
             "selection_url": selection_url,
             "title": title,
             "tag": list(tag_list),
             "ext": str(row.get("ext") or "").strip(),
-            "url": row.get("url"),
+            "url": source_urls,
             "name": str(row.get("name") or title),
             "mime": row.get("mime"),
             "file_id": row.get("file_id"),
@@ -1243,7 +1275,7 @@ class HydrusNetwork(Plugin):
         result = SearchResult(
             table=self.name,
             title=title,
-            path=selection_url,
+            path=result_path,
             detail=store_name,
             annotations=[store_name],
             media_kind="file",
@@ -1261,7 +1293,7 @@ class HydrusNetwork(Plugin):
             selection_args=selection_args,
             full_metadata=metadata,
         )
-        result.url = row.get("url")
+        result.url = source_urls or None
         result.hash = file_hash
         result.hash_hex = file_hash
         result.store = store_name
