@@ -734,6 +734,26 @@ def list_formats(
                 return
 
             result_container[0] = _annotate_formats(formats, ydl, info)
+            try:
+                webpage_url = info.get("webpage_url") or info.get("original_url") or info.get("url")
+                meta = {
+                    "extractor": info.get("extractor", ""),
+                    "title": info.get("title", ""),
+                    "entries": info.get("entries", []),
+                    "duration": info.get("duration"),
+                    "uploader": info.get("uploader"),
+                    "description": info.get("description"),
+                    "requested_url": url,
+                    "webpage_url": webpage_url,
+                    "url": webpage_url or url,
+                }
+                playlist_items_key = str(playlist_items or "").strip() or None
+                probe_key = hashlib.md5(
+                    f"{url}|{no_playlist}|{cookiefile}|{playlist_items_key or ''}".encode()
+                ).hexdigest()
+                _PROBE_CACHE[probe_key] = (time.monotonic(), meta)
+            except Exception:
+                pass
         except Exception as exc:
             debug(f"yt-dlp format probe failed for {url}: {exc}")
             result_container[1] = exc

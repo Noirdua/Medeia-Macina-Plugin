@@ -20,6 +20,7 @@ class Api(Plugin):
             {"key": "port", "label": "Port", "type": "int", "default": 8765},
             {"key": "token", "label": "Token", "type": "string", "default": ""},
             {"key": "instance", "label": "Default Hydrus instance", "type": "string", "default": "rpi"},
+            {"key": "frontend", "label": "CLI executes through API", "type": "bool", "default": True},
         ]
 
     def validate(self) -> bool:
