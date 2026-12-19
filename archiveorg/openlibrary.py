@@ -537,25 +537,69 @@ def _build_pipeline_progress_callback(
     def _callback(kind: str, completed: int, total: Optional[int], label: str) -> None:
         text = str(label or kind or "download").strip() or "download"
         try:
-            progress.set_status(f"openlibrary: {text}")
+            if kind == "step":
+                low = text.lower()
+                if low == "login":
+                    progress.set_status("openlibrary: logging in…")
+                    progress.set_percent(2)
+                elif low == "borrow":
+                    progress.set_status("openlibrary: borrowing book…")
+                    progress.set_percent(5)
+                elif low == "download pages":
+                    progress.set_status("openlibrary: preparing page downloads…")
+                    progress.set_percent(8)
+                elif low.startswith("stitch"):
+                    progress.set_status("openlibrary: stitching pages into PDF…")
+                    progress.set_percent(92)
+                elif low == "return book":
+                    progress.set_status("openlibrary: returning loan…")
+                    progress.set_percent(99)
+                else:
+                    progress.set_status(f"openlibrary: {text}")
+            elif kind == "pages":
+                _ensure_started(total)
+                try:
+                    total_int = int(total) if total else 0
+                    done_int = int(completed) if completed is not None else 0
+                    progress.update_transfer(
+                        label=transfer_label,
+                        completed=done_int,
+                        total=total_int if total_int > 0 else None,
+                    )
+                    progress.set_status(f"openlibrary: downloading pages {done_int}/{total_int}" if total_int else f"openlibrary: downloading pages ({done_int})")
+                    if total_int > 0:
+                        progress.set_percent(10 + int(round(done_int * 80 / total_int)))
+                except Exception:
+                    pass
+            elif kind == "stitch":
+                _ensure_started(total)
+                try:
+                    total_int = int(total) if total else 0
+                    done_int = int(completed) if completed is not None else 0
+                    progress.update_transfer(
+                        label=transfer_label,
+                        completed=done_int,
+                        total=total_int if total_int > 0 else None,
+                    )
+                    progress.set_status(f"openlibrary: stitching PDF {done_int}/{total_int}" if total_int else "openlibrary: stitching PDF…")
+                    if total_int > 0:
+                        progress.set_percent(92 + int(round(done_int * 7 / total_int)))
+                except Exception:
+                    pass
+            elif kind == "bytes":
+                _ensure_started(total)
+                try:
+                    progress.update_transfer(
+                        label=transfer_label,
+                        completed=int(completed) if completed is not None else None,
+                        total=int(total) if total is not None else None,
+                    )
+                    if total:
+                        progress.set_percent(10 + int(round(int(completed or 0) * 80 / max(1, int(total)))))
+                except Exception:
+                    pass
         except Exception:
             pass
-
-        if kind == "step":
-            _ensure_started(total)
-            return
-
-        if kind in {"pages", "bytes", "stitch"}:
-            bar_label = text if kind == "stitch" else transfer_label
-            _ensure_started(total)
-            try:
-                progress.update_transfer(
-                    label=bar_label,
-                    completed=int(completed) if completed is not None else None,
-                    total=int(total) if total is not None else None,
-                )
-            except Exception:
-                pass
 
     setattr(_callback, "_finish_transfer", _finish)
     return _callback
@@ -1349,14 +1393,19 @@ class OpenLibraryOps:
         if not token:
             raise RuntimeError("Archive login token missing")
 
+        login_headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "X-Csrf-Token": str(token),
+        }
+        login_payload = json.dumps({
+            "username": email_text,
+            "password": password_text,
+            "t": str(token),
+        })
         login_resp = session.post(
             "https://archive.org/services/account/login/",
-            headers={"X-Csrf-Token": str(token)},
-            json={
-                "username": email_text,
-                "password": password_text,
-                "remember": True,
-            },
+            headers=login_headers,
+            data=login_payload,
             timeout=30,
         )
         try:
@@ -1383,44 +1432,60 @@ class OpenLibraryOps:
         verbose: bool = True
     ) -> PageSession:
         data = {
-            "action": "grant_access",
-            "identifier": book_id
+            "action": "browse_book",
+            "identifier": book_id,
         }
-        session.post(
-            "https://archive.org/services/loans/loan/searchInside.php",
-            data=data,
-            timeout=30
-        )
-        data["action"] = "browse_book"
         response = session.post(
             "https://archive.org/services/loans/loan/",
             data=data,
-            timeout=30
+            timeout=30,
         )
 
         if response.status_code == 400:
+            payload: Dict[str, Any] = {}
             try:
-                err = (response.json() or {}).get("error")
-                if (err ==
-                        "This book is not available to borrow at this time. Please try again later."
-                    ):
-                    raise cls.BookNotAvailableError("Book is waitlisted or in use")
-                raise RuntimeError(f"Borrow failed: {err or response.text}")
-            except cls.BookNotAvailableError:
-                raise
+                parsed = response.json() or {}
+                payload = parsed if isinstance(parsed, dict) else {}
             except Exception:
-                raise RuntimeError("The book cannot be borrowed")
+                payload = {}
+            err = payload.get("error")
+            if err == "This book is not available to borrow at this time. Please try again later.":
+                # The account may already hold an active loan for this book.
+                try:
+                    token_response = session.post(
+                        "https://archive.org/services/loans/loan/",
+                        data={"action": "create_token", "identifier": book_id},
+                        timeout=30,
+                    )
+                    if "token" in (token_response.text or ""):
+                        return session
+                except Exception:
+                    pass
+                raise cls.BookNotAvailableError("Book is waitlisted or currently in use")
+            if err:
+                raise RuntimeError(f"Borrow failed: {err}")
+            raise RuntimeError(f"The book cannot be borrowed: {(response.text or '')[:200]}")
 
         try:
             data["action"] = "create_token"
             response = session.post(
                 "https://archive.org/services/loans/loan/",
                 data=data,
-                timeout=30
+                timeout=30,
             )
             if "token" in (response.text or ""):
                 return session
-            raise RuntimeError("Something went wrong when trying to borrow the book")
+            try:
+                parsed = response.json() or {}
+                payload = parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                payload = {}
+            err = payload.get("error")
+            if err and "not currently have this book borrowed" in str(err).lower():
+                raise cls.BookNotAvailableError("Book is waitlisted or currently in use")
+            raise RuntimeError(f"Something went wrong when trying to borrow the book: {err or (response.text or '')[:200]}")
+        except cls.BookNotAvailableError:
+            raise
         except Exception:
             try:
                 cls._archive_return_loan(session, book_id)
@@ -1517,18 +1582,27 @@ class OpenLibraryOps:
         """Extract page links from Archive.org book reader."""
         r = session.get(url, timeout=30).text
 
-        # Matches: "url":"//archive.org/..." (allow whitespace)
-        match = re.search(r'"url"\s*:\s*"([^"]+)"', r)
-        if not match:
+        url_path = ""
+        if '"url":"' in r:
+            url_path = r.split('"url":"', 1)[1].split('"', 1)[0]
+        else:
+            match = re.search(r'"url"\s*:\s*"([^"]+)"', r)
+            if match:
+                url_path = match.group(1)
+        if not url_path:
             raise RuntimeError("Failed to extract book info URL from response")
 
-        url_path = match.group(1)
         infos_url = ("https:" + url_path) if url_path.startswith("//") else url_path
         infos_url = infos_url.replace("\\u0026", "&")
 
         response = session.get(infos_url, timeout=30)
         payload = response.json()
         data = payload["data"]
+        if not isinstance(data, dict):
+            raise RuntimeError("Unexpected book info payload")
+        lending_info = data.get("lendingInfo") or {}
+        if isinstance(lending_info, dict) and lending_info.get("isPrintDisabledOnly"):
+            raise RuntimeError("This book is only available to patrons with print disabilities.")
 
         title = str(data["brOptions"]["bookTitle"]).strip().replace(" ", "_")
         title = "".join(c for c in title if c not in '<>:"/\\|?*')
@@ -1613,30 +1687,79 @@ class OpenLibraryOps:
             "Sec-Fetch-Dest": "image",
         }
 
-        while True:
+        image = cls._archive_image_name(pages, i, directory)
+        last_error = "unknown error"
+        max_attempts = 6
+        for attempt in range(max_attempts):
             try:
                 response = session.get(link, headers=headers, timeout=30)
                 if response.status_code == 403:
+                    last_error = "HTTP 403 (loan expired)"
                     cls._archive_loan(session, book_id, verbose=False)
-                    raise RuntimeError("Borrow again")
-                if response.status_code == 200:
-                    break
-            except Exception:
-                time.sleep(1)
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
+                if response.status_code == 404:
+                    last_error = "HTTP 404"
+                    if attempt >= 1:
+                        raise RuntimeError(f"HTTP 404 for page {i + 1}/{pages}")
+                    time.sleep(1)
+                    continue
+                if response.status_code != 200:
+                    last_error = f"HTTP {response.status_code}"
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
 
-        image = cls._archive_image_name(pages, i, directory)
-        obf_header = response.headers.get("X-Obfuscate")
-        if obf_header:
-            image_content = cls._archive_deobfuscate_image(
-                response.content,
-                link,
-                obf_header
-            )
-        else:
-            image_content = response.content
+                obf_header = response.headers.get("X-Obfuscate")
+                ctype = str(response.headers.get("content-type") or "").lower()
+                access_controlled = str(response.headers.get("x-access-controlled") or "").strip()
+                if not obf_header and not access_controlled and (
+                    "image/png" in ctype
+                    or response.content.startswith(b"<")
+                    or len(response.content) < 1024
+                ):
+                    last_error = "Archive.org returned a Page Temporarily Unavailable placeholder"
+                    try:
+                        cls._archive_loan(session, book_id, verbose=False)
+                    except cls.BookNotAvailableError:
+                        raise
+                    except Exception:
+                        pass
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
 
-        with open(image, "wb") as f:
-            f.write(image_content)
+                if obf_header:
+                    image_content = cls._archive_deobfuscate_image(
+                        response.content,
+                        link,
+                        obf_header,
+                    )
+                else:
+                    image_content = response.content
+
+                try:
+                    import io as _io
+                    from PIL import Image  # type: ignore
+
+                    with Image.open(_io.BytesIO(image_content)) as probe:
+                        probe.verify()
+                    with Image.open(_io.BytesIO(image_content)) as probe2:
+                        probe2.convert("RGB")
+                except Exception as exc:
+                    last_error = f"invalid image data: {exc}"
+                    time.sleep(min(2 ** attempt, 8))
+                    continue
+
+                with open(image, "wb") as f:
+                    f.write(image_content)
+                return
+            except cls.BookNotAvailableError:
+                raise
+            except Exception as exc:
+                last_error = str(exc)
+                time.sleep(min(2 ** attempt, 8))
+        raise RuntimeError(
+            f"Failed to download page {i + 1}/{pages} for {book_id}: {last_error}"
+        )
 
     @classmethod
     def _archive_download(
@@ -1670,17 +1793,20 @@ class OpenLibraryOps:
                 )
             done = 0
             total = len(tasks)
+            errors: List[Exception] = []
             for fut in futures.as_completed(tasks):
                 try:
                     _ = fut.result()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    errors.append(exc)
                 done += 1
                 if progress_callback is not None:
                     try:
                         progress_callback(done, total)
                     except Exception:
                         pass
+            if errors:
+                raise errors[0]
 
         return [cls._archive_image_name(pages, i, directory) for i in range(pages)]
 
@@ -2173,8 +2299,8 @@ class OpenLibraryOps:
                 try:
                     session = self._archive_loan(session, archive_id, verbose=False)
                     loaned = True
-                except self.BookNotAvailableError:
-                    log("[archive.org] Book not available to borrow", file=sys.stderr)
+                except self.BookNotAvailableError as exc:
+                    log(f"[archive.org] Book not available to borrow: {exc}", file=sys.stderr)
                     return None
                 except Exception as exc:
                     log(f"[archive.org] Borrow failed: {exc}", file=sys.stderr)
@@ -2187,8 +2313,8 @@ class OpenLibraryOps:
                     pass
 
                 urls = [
-                    f"https://archive.org/borrow/{archive_id}",
                     f"https://archive.org/details/{archive_id}",
+                    f"https://archive.org/borrow/{archive_id}",
                 ]
                 title = safe_title
                 links: Optional[List[str]] = None
@@ -2218,20 +2344,67 @@ class OpenLibraryOps:
 
                 temp_dir = tempfile.mkdtemp(prefix=f"{title}_", dir=str(output_dir))
                 try:
-                    images = self._archive_download(
-                        session=session,
-                        n_threads=10,
-                        directory=temp_dir,
-                        links=links,
-                        scale=self._archive_scale_from_config(self.config or {}),
-                        book_id=archive_id,
-                        progress_callback=(
-                            (
-                                lambda done, total:
-                                progress_callback("pages", done, total, "pages")
-                            ) if progress_callback is not None else None
-                        ),
-                    )
+                    scale_override = getattr(self, "_archive_scale_override", None)
+                    scale_value = int(scale_override) if scale_override else self._archive_scale_from_config(self.config or {})
+                    images = None
+                    last_download_error: Optional[Exception] = None
+                    for page_attempt in range(2):
+                        if page_attempt > 0:
+                            try:
+                                refreshed_title, refreshed_links, _refreshed_meta = self._archive_get_book_infos(
+                                    session, urls[0]
+                                )
+                                if refreshed_title:
+                                    title = sanitize_filename(refreshed_title)
+                                if refreshed_links:
+                                    links = refreshed_links
+                            except Exception:
+                                pass
+                            try:
+                                session = self._archive_loan(session, archive_id, verbose=False)
+                            except self.BookNotAvailableError:
+                                raise
+                            except Exception:
+                                pass
+                            try:
+                                for existing in Path(temp_dir).iterdir():
+                                    if existing.is_file():
+                                        existing.unlink()
+                            except Exception:
+                                pass
+                            time.sleep(1.5)
+                        try:
+                            images = self._archive_download(
+                                session=session,
+                                n_threads=50,
+                                directory=temp_dir,
+                                links=links or [],
+                                scale=scale_value,
+                                book_id=archive_id,
+                                progress_callback=(
+                                    (
+                                        lambda done, total:
+                                        progress_callback("pages", done, total, "pages")
+                                    ) if progress_callback is not None else None
+                                ),
+                            )
+                            break
+                        except Exception as exc:
+                            last_download_error = exc
+                            if page_attempt == 0:
+                                log(
+                                    f"[archive.org] Page download attempt failed ({exc}); refreshing page links and retrying",
+                                    file=sys.stderr,
+                                )
+                                continue
+                            raise
+                    if images is None:
+                        raise last_download_error or RuntimeError("Page download failed")
+                    missing_pages = [path for path in images if not Path(path).is_file()]
+                    if missing_pages:
+                        raise RuntimeError(
+                            f"{len(missing_pages)} page image(s) were not downloaded; aborting PDF stitch"
+                        )
 
                     try:
                         if progress_callback is not None:

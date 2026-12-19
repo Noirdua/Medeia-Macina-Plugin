@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import html
+import json
+import re
 import sys
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 from typing import Any, Dict, List, Optional, Tuple
 
 from PluginCore.base import Plugin, SearchResult
@@ -28,10 +31,15 @@ class Bandcamp(Plugin):
     INLINE_QUERY_FIELD_CHOICES = QUERY_ARG_CHOICES
 
     @staticmethod
-    def _download_selection_args(target_url: str, media_type: str) -> Optional[List[str]]:
+    def _is_browsable_kind(media_type: str) -> bool:
+        kind = str(media_type or "").strip().lower()
+        return kind in {"artist", "album"}
+
+    @classmethod
+    def _download_selection_args(cls, target_url: str, media_type: str) -> Optional[List[str]]:
         target = str(target_url or "").strip()
         kind = str(media_type or "").strip().lower()
-        if not target or kind == "artist":
+        if not target or cls._is_browsable_kind(kind):
             return None
         return ["-url", target]
 
@@ -137,6 +145,7 @@ class Bandcamp(Plugin):
                             "type": kind,
                             "url": target,
                             "artist_url": base,
+                            "browse": self._is_browsable_kind(kind),
                         },
                         selection_args=selection_args,
                         selection_action=selection_action,
@@ -145,6 +154,198 @@ class Bandcamp(Plugin):
             except Exception as exc:
                 debug(f"[bandcamp] Error parsing artist item: {exc}")
 
+        return results
+
+    def _scrape_artist_page_http(self, artist_url: str, limit: int = 50) -> List[SearchResult]:
+        """Scrape an artist's /music page over HTTP without needing a browser."""
+        url = self._discography_url(artist_url)
+        base = self._base_url(artist_url)
+        if not url or not base:
+            return []
+        from API.HTTP import HTTPClient
+
+        debug_panel(
+            "bandcamp artist scrape",
+            [("url", url), ("limit", limit)],
+            border_style="cyan",
+        )
+        try:
+            with HTTPClient(timeout=20.0) as client:
+                response = client.get(
+                    url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0",
+                        "Accept": "text/html,application/xhtml+xml",
+                    },
+                )
+                text = str(getattr(response, "text", "") or "")
+        except Exception as exc:
+            debug(f"[bandcamp] Artist page fetch failed: {exc}")
+            return []
+
+        entries: List[Dict[str, Any]] = []
+        client_items_match = re.search(r'data-client-items="([^"]+)"', text)
+        if client_items_match:
+            try:
+                parsed = json.loads(html.unescape(client_items_match.group(1)))
+                if isinstance(parsed, list):
+                    for item in parsed:
+                        if isinstance(item, dict):
+                            entries.append({
+                                "title": str(item.get("title") or "").strip(),
+                                "href": str(item.get("page_url") or item.get("item_url_path") or "").strip(),
+                                "type": str(item.get("type") or "").strip().lower(),
+                                "artist": str(item.get("artist") or "").strip(),
+                            })
+            except Exception as exc:
+                debug(f"[bandcamp] Artist client-items parse failed: {exc}")
+
+        if not entries:
+            for block in re.findall(r'<li[^>]*music-grid-item[^>]*>.*?</li>', text, re.S | re.I):
+                href_match = re.search(r'<a[^>]+href="([^"]+)"', block, re.I)
+                title_match = re.search(r'<p[^>]*class="[^"]*title[^"]*"[^>]*>(.*?)</p>', block, re.S | re.I)
+                if not href_match:
+                    continue
+                href = html.unescape(href_match.group(1)).strip()
+                title = ""
+                if title_match:
+                    title = re.sub(r'<[^>]+>', ' ', html.unescape(title_match.group(1)))
+                    title = " ".join(title.split())
+                entries.append({"title": title, "href": href, "type": "", "artist": ""})
+
+        results: List[SearchResult] = []
+        for entry in entries[:limit]:
+            href = str(entry.get("href") or "").strip()
+            title = str(entry.get("title") or "").strip()
+            if not href:
+                continue
+            target = urljoin(base.rstrip("/") + "/", href.lstrip("/"))
+            kind = str(entry.get("type") or "").strip().lower()
+            if kind not in {"album", "track"}:
+                kind = "album" if "/album/" in target else ("track" if "/track/" in target else "item")
+            if not title:
+                title = target.rstrip("/").rsplit("/", 1)[-1]
+            selection_args = self._download_selection_args(target, kind)
+            selection_action = (["download-file"] + selection_args) if selection_args else None
+            results.append(
+                SearchResult(
+                    table="bandcamp",
+                    title=title,
+                    path=target,
+                    detail="",
+                    annotations=[kind],
+                    media_kind="audio",
+                    columns=[
+                        ("Title", title),
+                        ("Type", kind),
+                        ("Url", target),
+                    ],
+                    full_metadata={
+                        "artist": str(entry.get("artist") or "").strip(),
+                        "type": kind,
+                        "url": target,
+                        "artist_url": base,
+                        "browse": self._is_browsable_kind(kind),
+                    },
+                    selection_args=selection_args,
+                    selection_action=selection_action,
+                )
+            )
+        return results
+
+    def _scrape_album_page(self, album_url: str, limit: int = 200) -> List[SearchResult]:
+        """Extract tracks from a Bandcamp album page's server-rendered data."""
+        url = str(album_url or "").strip()
+        if not url:
+            return []
+        from API.HTTP import HTTPClient
+
+        debug_panel(
+            "bandcamp album scrape",
+            [("url", url), ("limit", limit)],
+            border_style="cyan",
+        )
+        try:
+            with HTTPClient(timeout=20.0) as client:
+                response = client.get(
+                    url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0",
+                        "Accept": "text/html,application/xhtml+xml",
+                    },
+                )
+                text = str(getattr(response, "text", "") or "")
+        except Exception as exc:
+            debug(f"[bandcamp] Album page fetch failed: {exc}")
+            return []
+        match = re.search(r'data-tralbum="([^"]+)"', text)
+        if not match:
+            debug("[bandcamp] Album page missing data-tralbum payload")
+            return []
+        try:
+            data = json.loads(html.unescape(match.group(1)))
+        except Exception as exc:
+            debug(f"[bandcamp] Album data-tralbum parse failed: {exc}")
+            return []
+        if not isinstance(data, dict):
+            return []
+        trackinfo = data.get("trackinfo")
+        if not isinstance(trackinfo, list):
+            return []
+        current = data.get("current") if isinstance(data.get("current"), dict) else {}
+        album_title = str(current.get("title") or "").strip() or url.rstrip("/").rsplit("/", 1)[-1]
+        artist = str(data.get("artist") or current.get("artist") or "").strip()
+        base = self._base_url(url)
+
+        results: List[SearchResult] = []
+        for index, track in enumerate(trackinfo[:limit], 1):
+            if not isinstance(track, dict):
+                continue
+            title = str(track.get("title") or "").strip() or f"Track {index}"
+            track_num = track.get("track_num") or index
+            title_link = str(track.get("title_link") or "").strip()
+            track_url = urljoin(url, title_link) if title_link else url
+            duration_raw = track.get("duration")
+            try:
+                duration_seconds = float(duration_raw) if duration_raw is not None else 0.0
+            except Exception:
+                duration_seconds = 0.0
+            duration_text = (
+                f"{int(duration_seconds // 60)}:{int(duration_seconds % 60):02d}"
+                if duration_seconds > 0 else ""
+            )
+            selection_args = ["-url", track_url]
+            selection_action = ["download-file", *selection_args]
+            results.append(
+                SearchResult(
+                    table="bandcamp",
+                    title=title,
+                    path=track_url,
+                    detail=f"By: {artist}" if artist else "",
+                    annotations=["track"],
+                    media_kind="audio",
+                    columns=[
+                        ("Title", title),
+                        ("Track", str(track_num)),
+                        ("Artist", artist),
+                        ("Duration", duration_text),
+                        ("Url", track_url),
+                    ],
+                    full_metadata={
+                        "artist": artist,
+                        "type": "track",
+                        "url": track_url,
+                        "artist_url": base,
+                        "album_url": url,
+                        "album": album_title,
+                        "track_num": track_num,
+                        "duration_ms": int(round(duration_seconds * 1000)),
+                        "browse": False,
+                    },
+                    selection_args=selection_args,
+                    selection_action=selection_action,
+                )
+            )
         return results
 
     def selector(
@@ -165,8 +366,8 @@ class Bandcamp(Plugin):
 
         from SYS.rich_display import result_payload
 
-        # Only handle artist selections.
-        chosen: List[Dict[str, Any]] = []
+        artists: List[Dict[str, Any]] = []
+        albums: List[Dict[str, Any]] = []
         for item in selected_items or []:
             payload = result_payload(item)
             meta = payload.get("metadata") or payload.get("full_metadata") or {}
@@ -174,68 +375,80 @@ class Bandcamp(Plugin):
                 meta = {}
             extra = payload.get("extra")
             if isinstance(extra, dict):
-                meta = {
-                    **meta,
-                    **extra
-                }
-
-            type_val = str(meta.get("type") or "").strip().lower()
-            if type_val != "artist":
-                continue
+                meta = {**meta, **extra}
 
             title = str(payload.get("title") or "").strip()
             url_val = str(
                 payload.get("url") or payload.get("path") or meta.get("url") or ""
             ).strip()
-            base = self._base_url(url_val)
-            if not base:
-                continue
+            type_val = str(meta.get("type") or "").strip().lower()
+            if not type_val:
+                annotations = payload.get("annotations") or []
+                if isinstance(annotations, list) and annotations:
+                    type_val = str(annotations[0]).strip().lower()
+            if not type_val and url_val:
+                if "/album/" in url_val:
+                    type_val = "album"
+                elif "/track/" in url_val:
+                    type_val = "track"
+                else:
+                    type_val = "artist"
 
-            chosen.append(
-                {
-                    "title": title,
-                    "url": base,
-                    "location": str(meta.get("artist") or "").strip()
-                }
-            )
+            if type_val == "artist":
+                base = self._base_url(url_val)
+                if base:
+                    artists.append({
+                        "title": title,
+                        "url": base,
+                        "location": str(meta.get("artist") or "").strip(),
+                    })
+            elif type_val == "album":
+                if url_val:
+                    albums.append({
+                        "title": title,
+                        "url": url_val,
+                        "artist": str(meta.get("artist") or "").strip(),
+                    })
 
-        if not chosen:
+        if not artists and not albums:
             return False
 
-        # Build a new table from artist discography.
         try:
-            from SYS.rich_display import add_result_rows, prepare_result_table, present_selector_table, result_payload
+            from SYS.rich_display import add_result_rows, prepare_result_table, present_selector_table
         except Exception:
             return False
 
-        artist_title = chosen[0].get("title") or "artist"
-        artist_url = chosen[0].get("url") or ""
+        rows: List[SearchResult] = []
+        table_title = ""
+        if artists:
+            artist_title = artists[0].get("title") or "artist"
+            artist_url = artists[0].get("url") or ""
+            table_title = f"Bandcamp: artist:{artist_title}"
+            rows = self._scrape_artist_page_http(artist_url, limit=50)
+            if not rows:
+                try:
+                    from PluginCore.registry import plugin_attr
 
-        try:
-            from PluginCore.registry import plugin_attr
-
-            PlaywrightTool = plugin_attr("playwright", "PlaywrightTool")
-            if PlaywrightTool is None:
-                raise RuntimeError(
-                    "bandcamp requires the playwright plugin. Install with .plugin -add playwright"
-                )
-
-            tool = PlaywrightTool({})
-            tool.require()
-            with tool.open_page(headless=True) as page:
-                discography = self._scrape_artist_page(page, artist_url, limit=50)
-        except Exception as exc:
-            print(f"bandcamp artist lookup failed: {exc}\n")
-            return True
+                    PlaywrightTool = plugin_attr("playwright", "PlaywrightTool")
+                    if PlaywrightTool is not None:
+                        tool = PlaywrightTool({})
+                        tool.require()
+                        with tool.open_page(headless=True) as page:
+                            rows = self._scrape_artist_page(page, artist_url, limit=50)
+                except Exception as exc:
+                    print(f"bandcamp artist lookup failed: {exc}\n")
+        else:
+            album = albums[0]
+            album_title = album.get("title") or "album"
+            table_title = f"Bandcamp: album:{album_title}"
+            rows = self._scrape_album_page(str(album.get("url") or ""), limit=200)
 
         table = prepare_result_table(
-            f"Bandcamp: artist:{artist_title}",
+            table_title or "Bandcamp",
             "bandcamp",
             value_case="preserve",
         )
-
-        present_selector_table(ctx, table, add_result_rows(table, discography, fallback_table="bandcamp"))
-
+        present_selector_table(ctx, table, add_result_rows(table, rows, fallback_table="bandcamp"))
         return True
 
     @staticmethod
@@ -259,6 +472,8 @@ class Bandcamp(Plugin):
         if not title or not target:
             return None
         base_url = self._base_url(str(hit.get("item_url_root") or target))
+        if target.startswith("/") and base_url:
+            target = base_url.rstrip("/") + target
         selection_args = self._download_selection_args(target, kind)
         selection_action = (["download-file"] + selection_args) if selection_args else None
         return SearchResult(
@@ -279,6 +494,7 @@ class Bandcamp(Plugin):
                 "type": kind,
                 "url": target,
                 "artist_url": base_url,
+                "browse": self._is_browsable_kind(kind),
             },
             selection_args=selection_args,
             selection_action=selection_action,
@@ -408,15 +624,24 @@ class Bandcamp(Plugin):
                 artist = subhead.inner_text().strip() if subhead else "Unknown"
 
                 itemtype = item.query_selector(".itemtype")
-                media_type = itemtype.inner_text().strip() if itemtype else "album"
-                selection_args = self._download_selection_args(str(target_url or ""), media_type)
+                media_type = itemtype.inner_text().strip().lower() if itemtype else "album"
+                if media_type in {"band", "b", "artist"}:
+                    media_type = "artist"
+                elif "album" in media_type or media_type == "a":
+                    media_type = "album"
+                elif "track" in media_type or media_type == "t":
+                    media_type = "track"
+                target_text = str(target_url or "")
+                if target_text.startswith("/") and base_url:
+                    target_text = base_url.rstrip("/") + target_text
+                selection_args = self._download_selection_args(target_text, media_type)
                 selection_action = (["download-file"] + selection_args) if selection_args else None
 
                 results.append(
                     SearchResult(
                         table="bandcamp",
                         title=title,
-                        path=target_url,
+                        path=target_text,
                         detail=f"By: {artist}",
                         annotations=[media_type],
                         media_kind="audio",
@@ -428,13 +653,14 @@ class Bandcamp(Plugin):
                             ("Type",
                              media_type),
                             ("Url",
-                             str(target_url or "")),
+                             target_text),
                         ],
                         full_metadata={
                             "artist": artist,
                             "type": media_type,
-                            "url": str(target_url or ""),
+                            "url": target_text,
                             "artist_url": base_url,
+                            "browse": self._is_browsable_kind(media_type),
                         },
                         selection_args=selection_args,
                         selection_action=selection_action,

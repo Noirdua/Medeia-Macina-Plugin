@@ -3541,6 +3541,13 @@ class HydrusStoreOperations:
                 elif isinstance(current, Mapping):
                     _collect_current(current, out)
                 status_keys = {"0", "1", "2", "3", 0, 1, 2, 3}
+                for status_key in ("1", "2", "3", 1, 2, 3):
+                    status_tags = container.get(status_key)
+                    if isinstance(status_tags, SequenceABC) and not isinstance(status_tags, (str, bytes, bytearray, Mapping)):
+                        for tag in status_tags:
+                            text = str(tag or "").strip()
+                            if text.lower().startswith("title:"):
+                                _append_tag(out, text)
                 for ns_name, tag_list in container.items():
                     if ns_name in status_keys:
                         continue

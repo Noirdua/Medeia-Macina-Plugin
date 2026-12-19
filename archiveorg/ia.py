@@ -275,6 +275,12 @@ def _extract_identifier_from_any(value: str) -> str:
         # /download/<identifier>/<filename>
         if len(parts) >= 2 and parts[0].lower() == "download":
             return str(parts[1]).strip()
+        # Archive data node URLs like https://ia*.us.archive.org/0/items/<identifier>/<file>
+        low_parts = [part.lower() for part in parts]
+        if "items" in low_parts:
+            idx = low_parts.index("items")
+            if idx + 1 < len(parts):
+                return str(parts[idx + 1]).strip()
 
         return ""
 
@@ -319,10 +325,26 @@ def is_download_file_url(url: str) -> bool:
     if not host.endswith("archive.org"):
         return False
     # /download/<identifier>/<filename>
-    return (
+    if (
         len(parts) >= 3 and parts[0].lower() == "download" and bool(parts[1].strip())
         and bool(parts[2].strip())
-    )
+    ):
+        return True
+    # Direct file URLs on Archive.org data nodes such as
+    # https://dn*.us.archive.org/0/items/<identifier>/<filename>.pdf
+    if parts:
+        try:
+            from pathlib import Path as _Path
+            from urllib.parse import unquote as _unquote
+
+            filename = _unquote(parts[-1])
+            suffix = _Path(filename).suffix.lower().lstrip(".")
+            if suffix and len(suffix) <= 8 and suffix.isalnum():
+                if parts[0].lower() != "details":
+                    return True
+        except Exception:
+            pass
+    return False
 
 
 def _archive_item_access(identifier: str) -> Dict[str, Any]:
@@ -494,6 +516,18 @@ def _extract_download_filename_from_url(url: str) -> str:
         # Keep subpath segments if present and decode URL encoding.
         encoded_name = "/".join(parts[2:]).strip()
         return unquote(encoded_name)
+    # Direct file URLs on Archive.org data nodes (e.g. /0/items/<id>/<file>.pdf)
+    if parts:
+        try:
+            from pathlib import Path as _Path
+            from urllib.parse import unquote as _unquote
+
+            filename = _unquote(parts[-1])
+            suffix = _Path(filename).suffix.lower().lstrip(".")
+            if suffix and len(suffix) <= 8 and suffix.isalnum() and parts[0].lower() != "details":
+                return filename
+        except Exception:
+            pass
 
     return ""
 
@@ -892,6 +926,275 @@ class InternetArchiveOps:
             out.append(sr)
 
         return out
+
+    @staticmethod
+    def _probe_file_kind(fmt: str, name: str, ext: str) -> str:
+        low_fmt = str(fmt or "").strip().lower()
+        low_ext = str(ext or "").strip().lower()
+        low_name = str(name or "").strip().lower()
+        if low_ext in {"mp4", "mkv", "webm", "ogv", "avi", "mov", "mpg", "mpeg", "m4v", "ts"} or "mpeg4" in low_fmt or "h.264" in low_fmt or "matroska" in low_fmt:
+            return "video"
+        if low_ext in {"mp3", "ogg", "flac", "wav", "m4a", "opus", "aac", "aiff"} or "mp3" in low_fmt or "flac" in low_fmt or "ogg vorbis" in low_fmt:
+            return "audio"
+        if low_ext in {"jpg", "jpeg", "png", "gif", "webp", "tif", "tiff", "bmp"} or "jpeg" in low_fmt or "png" in low_fmt:
+            return "image"
+        if low_ext in {"pdf", "epub", "txt", "djvu", "mobi", "azw3", "html", "htm", "cbz", "cbr", "doc", "docx", "rtf"} or low_fmt in {"text pdf", "epub", "djvu", "text"} or "pdf" in low_fmt or "epub" in low_fmt or "djvu" in low_fmt:
+            return "text"
+        if low_name.endswith((".zip", ".gz", ".tar")):
+            return "file"
+        return "file"
+
+    def probe_url(self, url: str) -> Optional[Dict[str, Any]]:
+        raw = str(url or "").strip()
+        if not raw:
+            return None
+        identifier = _extract_identifier_from_any(raw)
+        if not identifier:
+            return None
+        session = PageSession()
+        try:
+            response = session.get(
+                f"https://archive.org/metadata/{quote(identifier, safe='')}",
+                timeout=15,
+            )
+            if response is None:
+                raise Exception("empty response")
+            response.raise_for_status()
+            data = response.json() if hasattr(response, "json") else {}
+        except Exception as exc:
+            return {
+                "ok": True,
+                "title": identifier,
+                "extractor": "Internet Archive",
+                "uploader": "",
+                "duration": 0,
+                "url": raw,
+                "playlist": False,
+                "entries": 0,
+                "formats": [],
+                "fields": [{"label": "Identifier", "value": identifier}],
+                "warning": f"Archive.org metadata lookup failed for {identifier}: {exc}",
+            }
+        finally:
+            try:
+                session.close()
+            except Exception:
+                pass
+
+        if not isinstance(data, dict):
+            data = {}
+        meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        raw_files = data.get("files") if isinstance(data.get("files"), list) else []
+
+        def _join(value: Any) -> str:
+            if isinstance(value, (list, tuple)):
+                return ", ".join(str(item).strip() for item in value if str(item or "").strip())
+            return str(value or "").strip()
+
+        def _clean_description(value: Any) -> str:
+            text = re.sub(r"<[^>]+>", " ", str(value or ""))
+            text = re.sub(r"\s+", " ", text).strip()
+            return text[:600]
+
+        collections_raw = meta.get("collection")
+        if isinstance(collections_raw, (list, tuple)):
+            collections = [str(item).strip() for item in collections_raw if str(item or "").strip()]
+        elif collections_raw:
+            collections = [str(collections_raw).strip()]
+        else:
+            collections = []
+        collections_lower = {item.lower() for item in collections}
+        restricted = str(meta.get("access-restricted-item") or "").strip().lower() in {"true", "1", "yes"}
+        borrowable = bool(collections_lower & {"inlibrary", "lendinglibrary"}) or any(
+            "lending" in item for item in collections_lower
+        )
+        mediatype = str(meta.get("mediatype") or "").strip()
+
+        def _is_metadata_file(f: Dict[str, Any]) -> bool:
+            source = str(f.get("source") or "").strip().lower()
+            fmt = str(f.get("format") or "").strip().lower()
+            name = str(f.get("name") or "").strip().lower()
+            if source == "metadata":
+                return True
+            if fmt in {
+                "metadata",
+                "archive bittorrent",
+                "item tile",
+                "scandata",
+                "log",
+                "cloth cover detection log",
+                "json",
+                "dublin core",
+                "marc",
+                "marc binary",
+                "single page original jp2 tar",
+                "ocr page index",
+                "ocr search text",
+            } or fmt.startswith("thumbnail"):
+                return True
+            if name.endswith((
+                "_meta.xml",
+                "_files.xml",
+                "_meta.sqlite",
+                "_archive.torrent",
+                "_dc.xml",
+                "_marc.xml",
+                "_events.json",
+                "_loans.json",
+                ".mrc",
+                ".log",
+                ".tar",
+            )) or name == "__ia_thumb.jpg":
+                return True
+            return False
+
+        def _is_borrow_restricted_file(f: Dict[str, Any]) -> bool:
+            fmt = str(f.get("format") or "").strip().lower()
+            name = str(f.get("name") or "").strip().lower()
+            private = str(f.get("private") or "").strip().lower() in {"true", "1", "yes"}
+            encrypted = (
+                "encrypted" in fmt
+                or "lcp" in fmt
+                or "acs" in fmt
+                or name.endswith((".lcpdf",))
+                or "_lcp." in name
+                or "_encrypted." in name
+            )
+            return private or encrypted
+
+        requested_filename = ""
+        try:
+            requested_filename = _extract_download_filename_from_url(raw)
+        except Exception:
+            requested_filename = ""
+
+        rows: List[Dict[str, Any]] = []
+        for index, f in enumerate(raw_files):
+            if not isinstance(f, dict):
+                continue
+            if _is_metadata_file(f):
+                continue
+            if (borrowable or restricted) and _is_borrow_restricted_file(f):
+                continue
+            name = str(f.get("name") or "").strip()
+            if not name:
+                continue
+            ext = Path(name).suffix.lower().lstrip(".")
+            fmt = str(f.get("format") or "").strip()
+            source = str(f.get("source") or "").strip()
+            try:
+                size_int = int(f.get("size") or 0)
+            except Exception:
+                size_int = 0
+            kind = self._probe_file_kind(fmt, name, ext)
+            direct_url = f"https://archive.org/download/{quote(identifier, safe='')}/{quote(name, safe='')}"
+            rows.append({
+                "id": f"{identifier}:{name}",
+                "label": name,
+                "url": direct_url,
+                "format": fmt,
+                "source": source,
+                "ext": ext,
+                "size": size_int,
+                "kind": kind,
+                "type_label": fmt or kind.replace("_", " ").title(),
+                "resolution": fmt,
+                "vcodec": source,
+                "acodec": "",
+                "height": 0,
+                "abr": 0,
+            })
+            if len(rows) >= 200:
+                break
+
+        kind_order = {"text": 0, "image": 1, "audio": 2, "video": 3, "muxed": 4, "file": 5}
+        if requested_filename:
+            requested_lower = requested_filename.lower()
+            rows.sort(key=lambda row: (
+                0 if str(row.get("label") or "").lower() == requested_lower else 1,
+                kind_order.get(str(row.get("kind") or "file"), 9),
+                str(row.get("label") or ""),
+            ))
+        else:
+            rows.sort(key=lambda row: (
+                0 if str(row.get("source") or "").lower() == "original" else 1,
+                kind_order.get(str(row.get("kind") or "file"), 9),
+                str(row.get("format") or ""),
+                str(row.get("label") or ""),
+            ))
+
+        fields: List[Dict[str, str]] = []
+
+        def _add_field(label: str, value: Any) -> None:
+            text = _join(value)
+            if text:
+                fields.append({"label": label, "value": text})
+
+        _add_field("Identifier", identifier)
+        _add_field("Creator", meta.get("creator"))
+        _add_field("Date", meta.get("date") or meta.get("publicdate"))
+        _add_field("Media type", mediatype)
+        _add_field("Collection", collections)
+        _add_field("Language", meta.get("language"))
+        _add_field("Publisher", meta.get("publisher"))
+        _add_field("Subject", meta.get("subject"))
+        _add_field("License", meta.get("licenseurl"))
+        _add_field("Scanner", meta.get("scanner"))
+        _add_field("Access", "Borrowable" if borrowable else ("Restricted" if restricted else "Public"))
+        _add_field("Files", len(rows))
+        description = _clean_description(meta.get("description"))
+        if description:
+            _add_field("Description", description)
+
+        warnings: List[str] = []
+        if borrowable:
+            warnings.append("Borrowable item: may require an Archive.org account/loan before download.")
+        elif restricted:
+            warnings.append("Access-restricted item: download may require an Archive.org login.")
+        if not rows:
+            warnings.append("No downloadable files were listed for this item.")
+        title = _join(meta.get("title")) or identifier
+        details_url = f"https://archive.org/details/{quote(identifier, safe='')}"
+        borrow_url = f"https://archive.org/borrow/{quote(identifier, safe='')}"
+        options = []
+        if borrowable:
+            default_quality = "medium"
+            try:
+                cfg = self.config if isinstance(self.config, dict) else {}
+                plugin_cfg = cfg.get("plugin") if isinstance(cfg.get("plugin"), dict) else {}
+                entry = plugin_cfg.get("archiveorg") if isinstance(plugin_cfg.get("archiveorg"), dict) else {}
+                configured = str(entry.get("quality") or "").strip().lower()
+                if configured in {"high", "medium", "low"}:
+                    default_quality = configured
+            except Exception:
+                default_quality = "medium"
+            options = [
+                {
+                    "key": "quality",
+                    "label": "Image quality",
+                    "type": "select",
+                    "choices": ["high", "medium", "low"],
+                    "default": default_quality,
+                }
+            ]
+        return {
+            "ok": True,
+            "title": title,
+            "extractor": "Internet Archive",
+            "uploader": _join(meta.get("creator")),
+            "duration": 0,
+            "url": details_url,
+            "read_url": details_url,
+            "borrow_url": borrow_url,
+            "playlist": False,
+            "entries": 0,
+            "formats": rows,
+            "fields": fields,
+            "options": options,
+            "borrowable": borrowable,
+            "media_type": mediatype,
+            "warning": " ".join(warnings),
+        }
 
     def download_url(self, url: str, output_dir: Path) -> Optional[Any]:
         """Download an Internet Archive URL.

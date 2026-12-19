@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import re
 import tempfile
 from pathlib import Path
@@ -37,7 +38,7 @@ class HydrusNetwork(Plugin):
     PLUGIN_NAME = "hydrusnetwork"
 
     def api_profile(self) -> Dict[str, Any]:
-        return {"select": "item", "tags": True}
+        return {"select": "item", "tags": True, "urls": True, "delete": True}
     PLUGIN_ALIASES = ("hydrus",)
     PLUGIN_DESCRIPTION = "Connects to HydrusNetwork API enabled servers."
     PLUGIN_AUTHOR = "medeia"
@@ -1191,25 +1192,105 @@ class HydrusNetwork(Plugin):
         raise AttributeError(name)
 
     @staticmethod
+    def _is_metatag_namespace(ns_norm: str) -> bool:
+        namespace = str(ns_norm or "").strip().lower()
+        if not namespace:
+            return True
+        exact = {
+            "title",
+            "url",
+            "source",
+            "source url",
+            "hash",
+            "md5",
+            "sha1",
+            "sha256",
+            "filename",
+            "file name",
+            "filetype",
+            "file type",
+            "mime",
+            "filesize",
+            "file size",
+            "dimensions",
+            "duration",
+            "width",
+            "height",
+            "date",
+            "system",
+            "meta",
+            "file id",
+            "ext",
+            "extension",
+        }
+        if namespace in exact:
+            return True
+        prefixes = (
+            "isbn",
+            "musicbrainz",
+            "openlibrary",
+            "oclc",
+            "lccn",
+            "asin",
+            "goodreads",
+            "douban",
+            "googlebooks",
+            "archive.",
+        )
+        return any(namespace.startswith(prefix) for prefix in prefixes)
+
+    @staticmethod
     def _build_tag_column_text(tags: Sequence[Any]) -> str:
         namespace_tags: List[str] = []
+        loose_tags: List[str] = []
         seen: set[str] = set()
         for raw in tags or []:
             text = str(raw or "").strip()
-            if not text or ":" not in text:
+            if not text:
                 continue
-            ns, value = text.split(":", 1)
-            ns_norm = ns.strip().lower()
-            value_norm = value.strip()
-            if not value_norm or ns_norm == "title":
-                continue
-            normalized = f"{ns_norm}:{value_norm}"
-            key = normalized.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            namespace_tags.append(normalized)
-        return ", ".join(namespace_tags)
+            if ":" in text:
+                ns, value = text.split(":", 1)
+                ns_norm = ns.strip().lower()
+                value_norm = value.strip()
+                if not value_norm or HydrusNetwork._is_metatag_namespace(ns_norm):
+                    continue
+                normalized = f"{ns_norm}:{value_norm}"
+                key = normalized.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                namespace_tags.append(normalized)
+            else:
+                normalized = text
+                key = normalized.lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                loose_tags.append(normalized)
+        total = len(namespace_tags) + len(loose_tags)
+        if total == 0:
+            return ""
+        target = min(total, random.randint(3, 5))
+        chosen: List[str] = []
+        if namespace_tags:
+            max_namespace = target
+            if loose_tags:
+                max_namespace = max(1, target - 1)
+            namespace_pool = list(namespace_tags)
+            random.shuffle(namespace_pool)
+            chosen.extend(namespace_pool[:max_namespace])
+        remaining = target - len(chosen)
+        if remaining > 0 and loose_tags:
+            loose_pool = list(loose_tags)
+            random.shuffle(loose_pool)
+            chosen.extend(loose_pool[:remaining])
+        if len(chosen) < target:
+            extra_pool = [tag for tag in namespace_tags if tag not in chosen] + [
+                tag for tag in loose_tags if tag not in chosen
+            ]
+            random.shuffle(extra_pool)
+            chosen.extend(extra_pool[: target - len(chosen)])
+        return ", ".join(chosen)
 
     @staticmethod
     def _format_size_column(size_value: Optional[int]) -> str:

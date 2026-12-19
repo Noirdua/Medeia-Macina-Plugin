@@ -1387,6 +1387,7 @@ class YtDlpTool:
                                "socket_timeout": 30,
                                "retries": 10,
                                "fragment_retries": 10,
+                               "concurrent_fragment_downloads": 16,
                                "http_chunk_size": 10_485_760,
                                "restrictfilenames": True,
                            }
