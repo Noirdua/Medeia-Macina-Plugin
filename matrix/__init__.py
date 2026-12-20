@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import mimetypes
 import sys
 import time
@@ -8,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote
 
-from API.HTTP import PageResponse, PageSession, get_page_session
+from API.HTTP import PageResponse, PageSession, get_page_session, upload_with_content_length
 from SYS.utils import ffprobe as probe_media_metadata
 
 from PluginCore.base import Plugin, SearchResult
@@ -306,6 +307,23 @@ class Matrix(TablePluginMixin, Plugin):
     PLUGIN_VERSION = "1.0.0"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Matrix homeserver file search and upload."
+
+    UPLOAD_TARGET_FIELDS = (
+        {
+            "key": "room",
+            "label": "Room",
+            "type": "text",
+            "required": True,
+            "placeholder": "!roomid:server or cached room name",
+            "help": "Matrix room to upload into. Pick a cached room name or paste a room ID (!…:server). Run .matrix -refresh to cache room names.",
+        },
+    )
+
+    def upload_target_options(self, instance_name: Optional[str] = None) -> Dict[str, List[str]]:
+        try:
+            return {"room": self.room_choice_names(instance_name)}
+        except Exception:
+            return {"room": []}
     SUPPORTED_CMDLETS = frozenset({"add-file", "search-file"})
     QUERY_ARG_CHOICES = {
         "instance": [],
@@ -918,7 +936,7 @@ class Matrix(TablePluginMixin, Plugin):
 
     def upload_to_room(self, file_path: str, room_id: str, **kwargs: Any) -> str:
         """Upload a file and send it to a specific room."""
-        from SYS.models import ProgressFileReader
+        from urllib.parse import urlencode
 
         from SYS.utils import require_existing_file
 
@@ -968,43 +986,49 @@ class Matrix(TablePluginMixin, Plugin):
             except Exception:
                 use_pipeline = False
 
-        # Upload media
-        upload_url = f"{base}/_matrix/media/v3/upload"
-        resp = None
-        try:
-            with open(path, "rb") as handle:
-                wrapped = ProgressFileReader(
-                    handle,
-                    total_bytes=total_bytes,
+        # Upload media with explicit Content-Length (http.client streaming).
+        upload_url = f"{base}/_matrix/media/v3/upload?{urlencode({'filename': filename})}"
+        status_code = 0
+        body_text = ""
+
+        def _upload_progress(sent: int, final: bool = False) -> None:
+            if not use_pipeline or pipeline_progress is None:
+                return
+            try:
+                pipeline_progress.update_transfer(
                     label=filename,
-                    on_progress=_on_progress if use_pipeline else None,
-                    show_bar=not use_pipeline,
+                    completed=int(sent),
+                    total=total_bytes,
                 )
-                resp = get_page_session().post(
-                    upload_url,
-                    headers=headers,
-                    data=wrapped,
-                    params={
-                        "filename": filename
-                    }
-                )
+            except Exception:
+                pass
+
+        try:
+            status_code, _reason, raw_body, _content_type = upload_with_content_length(
+                method="POST",
+                url=upload_url,
+                headers=headers,
+                file_path=path,
+                file_size=total_bytes,
+                timeout=120.0,
+                on_progress=_upload_progress if use_pipeline else None,
+            )
+            body_text = (raw_body or b"").decode("utf-8", errors="replace")
         finally:
             if use_pipeline:
                 try:
-                    if resp is not None and resp.status_code == 200:
-                        pipeline_progress.update_transfer(
-                            label=filename,
-                            completed=total_bytes,
-                            total=total_bytes,
-                        )
                     pipeline_progress.finish_transfer(label=filename)
                 except Exception:
                     pass
-        if resp.status_code != 200:
-            raise Exception(f"Matrix upload failed: {resp.text}")
-        content_uri = (resp.json() or {}).get("content_uri")
+        if status_code != 200:
+            raise Exception(f"Matrix upload failed: {body_text}")
+        try:
+            parsed_upload = json.loads(body_text or "{}")
+        except Exception:
+            parsed_upload = {}
+        content_uri = (parsed_upload or {}).get("content_uri")
         if not content_uri:
-            raise Exception("No content_uri returned")
+            raise Exception(f"No content_uri returned (status {status_code}, body: {body_text[:300]})")
 
         # Build a fragment-free URL suitable for storage backends.
         # `matrix.to` links use fragments (`#/...`) which some backends normalize away.

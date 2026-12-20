@@ -350,54 +350,6 @@ def _looks_like_torrent_source(candidate: str) -> bool:
     return False
 
 
-def _build_queued_magnet_item(
-    *,
-    magnet_spec: str,
-    magnet_id: int,
-    magnet_info: Dict[str, Any],
-) -> Dict[str, Any]:
-    title = str(
-        magnet_info.get("filename")
-        or magnet_info.get("name")
-        or magnet_info.get("hash")
-        or f"magnet-{magnet_id}"
-    ).strip() or f"magnet-{magnet_id}"
-    status_label = str(magnet_info.get("status") or "queued").strip() or "queued"
-    status_tag = re.sub(r"[^a-z0-9]+", "-", status_label.lower()).strip("-") or "queued"
-
-    metadata: Dict[str, Any] = {
-        "magnet_id": magnet_id,
-        "plugin": "alldebrid",
-        "plugin_view": "files",
-        "magnet_spec": magnet_spec,
-        "source_url": magnet_spec,
-        "status": status_label,
-    }
-    for key in ("filename", "name", "hash", "size", "statusCode", "ready"):
-        value = magnet_info.get(key)
-        if value is not None:
-            metadata[key] = value
-
-    return {
-        "table": "alldebrid",
-        "plugin": "alldebrid",
-        "path": f"{_ALD_MAGNET_PREFIX}{magnet_id}",
-        "title": title,
-        "detail": f"Queued in AllDebrid ({status_label})",
-        "media_kind": "folder",
-        "tag": ["folder", f"status:{status_tag}", "provider:alldebrid"],
-        "columns": [
-            ("Title", title),
-            ("Status", status_label),
-            ("Provider", "alldebrid"),
-            ("Magnet ID", magnet_id),
-        ],
-        "full_metadata": metadata,
-        "source_url": magnet_spec,
-        "_selection_action": ["search-file", "-plugin", "alldebrid", f"ID={magnet_id}"],
-    }
-
-
 def prepare_magnet(
     magnet_spec: str,
     config: Dict[str, Any],
@@ -706,6 +658,43 @@ class AllDebrid(TablePluginMixin, Plugin):
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Search and download AllDebrid magnets and files."
     SUPPORTED_CMDLETS = frozenset({"download-file", "search-file"})
+
+    PLUGIN_TOOLS = (
+        {
+            "id": "magnet-downloader",
+            "label": "Magnet Downloader",
+            "description": "Submit a magnet link, info hash, or .torrent URL to AllDebrid for cloud downloading.",
+            "submit_label": "Send to AllDebrid",
+            "history": True,
+            "fields": [
+                {
+                    "key": "source",
+                    "label": "Magnet link, info hash, or .torrent URL",
+                    "type": "textarea",
+                    "required": True,
+                    "placeholder": "magnet:?xt=urn:btih:…",
+                    "help": "AllDebrid will fetch the torrent and keep it in your account; use the AllDebrid search plugin to browse or download the files.",
+                },
+            ],
+        },
+        {
+            "id": "link-unlock",
+            "label": "Link Unlock",
+            "description": "Turn a supported hoster link into a direct AllDebrid download URL.",
+            "submit_label": "Unlock link",
+            "history": True,
+            "fields": [
+                {
+                    "key": "source",
+                    "label": "Hoster link",
+                    "type": "text",
+                    "required": True,
+                    "placeholder": "https://hoster.example/file",
+                    "help": "Paste a link supported by AllDebrid; the unlocked direct URL is returned below.",
+                },
+            ],
+        },
+    )
     CONFIG_HELP = (
         "Create an API key at https://alldebrid.com/apikeys (account API password / PIN) and paste it below.",
     )
@@ -810,63 +799,6 @@ class AllDebrid(TablePluginMixin, Plugin):
                 return spec
         return resolve_magnet_spec(str(target)) if isinstance(target, str) else None
 
-    def handle_url(self, url: str, *, output_dir: Optional[Path] = None) -> Tuple[bool, Optional[Path | Dict[str, Any]]]:
-        magnet_id = _parse_alldebrid_magnet_id(url)
-        if magnet_id is not None:
-            return True, {
-                "action": "download_items",
-                "path": f"{_ALD_MAGNET_PREFIX}{magnet_id}",
-                "title": f"magnet-{magnet_id}",
-                "metadata": {
-                    "magnet_id": magnet_id,
-                    "plugin": "alldebrid",
-                    "plugin_view": "files",
-                },
-            }
-
-        spec = resolve_magnet_spec(url)
-        if not spec:
-            if _looks_like_torrent_source(url):
-                log(f"[alldebrid] Torrent source ignored (unable to parse magnet/hash): {url}", file=sys.stderr)
-            return False, None
-
-        cfg = self.config if isinstance(self.config, dict) else {}
-        try:
-            client, magnet_id, magnet_info = prepare_magnet(spec, cfg)
-            if magnet_id is None:
-                return False, None
-            ready = bool(magnet_info.get("ready")) or magnet_info.get("statusCode") == 4
-            if ready and client is not None:
-                rows = self._magnet_file_results(
-                    client,
-                    int(magnet_id),
-                    magnet_info if isinstance(magnet_info, dict) else {},
-                    limit=200,
-                )
-                items: List[Any] = []
-                for row in rows:
-                    to_dict = getattr(row, "to_dict", None)
-                    items.append(to_dict() if callable(to_dict) else row)
-                if items:
-                    return True, {
-                        "action": "emit_items",
-                        "items": items,
-                        "exit_code": 0,
-                    }
-            return True, {
-                "action": "emit_items",
-                "items": [
-                    _build_queued_magnet_item(
-                        magnet_spec=str(url),
-                        magnet_id=int(magnet_id),
-                        magnet_info=magnet_info,
-                    )
-                ],
-                "exit_code": 0,
-            }
-        except Exception:
-            return False, None
-
     @classmethod
     def url_patterns(cls) -> Tuple[str, ...]:
         patterns = list(super().url_patterns())
@@ -896,6 +828,108 @@ class AllDebrid(TablePluginMixin, Plugin):
 
     def validate(self) -> bool:
         return bool(_get_debrid_api_key(self.config or {}))
+
+    def tool_extra(self, tool_id: str) -> Dict[str, Any]:
+        if str(tool_id or "").strip() == "link-unlock":
+            try:
+                return {"hosters": sorted(_load_cached_hoster_domains())}
+            except Exception:
+                return {}
+        return {}
+
+    def run_tool(self, tool_id: str, inputs: Dict[str, Any]) -> Dict[str, Any]:
+        tool = str(tool_id or "").strip()
+        if tool not in {"magnet-downloader", "link-unlock"}:
+            raise ValueError(f"Unknown AllDebrid tool: {tool_id}")
+        source = str((inputs or {}).get("source") or "").strip()
+        if not source:
+            raise ValueError("Paste a link to unlock." if tool == "link-unlock" else "Paste a magnet link, info hash, or .torrent URL.")
+        if tool == "link-unlock":
+            if not source.lower().startswith(("http://", "https://")):
+                raise ValueError("Enter an http(s) hoster link.")
+            api_key = _get_debrid_api_key(self.config or {})
+            if not api_key:
+                raise ValueError("AllDebrid API key is not configured. Add it in Plugin settings first.")
+            try:
+                from plugins.alldebrid.api import convert_link_with_debrid
+                direct = convert_link_with_debrid(source, str(api_key))
+            except Exception as exc:
+                raise ValueError(f"AllDebrid link unlock failed: {exc}") from exc
+            if not direct:
+                raise ValueError("AllDebrid could not unlock this link. Check that it is a supported, valid hoster URL.")
+            try:
+                host = str(urlparse(source).netloc or "")
+            except Exception:
+                host = ""
+            self.append_tool_history("link-unlock", {
+                "summary": f"{host or 'link'} → {direct}",
+                "url": direct,
+                "source_url": source,
+                "host": host,
+            })
+            return {
+                "ok": True,
+                "message": "Link unlocked.",
+                "data": {"url": direct, "source_url": source},
+            }
+        spec = resolve_magnet_spec(source)
+        if not spec:
+            raise ValueError("Enter a valid magnet link, 40/64 character info hash, or .torrent URL.")
+        api_key = _get_debrid_api_key(self.config or {})
+        if not api_key:
+            raise ValueError("AllDebrid API key is not configured. Add it in Plugin settings first.")
+        try:
+            client = AllDebridClient(str(api_key))
+            magnet_info = client.magnet_add(spec)
+        except Exception as exc:
+            raise ValueError(f"AllDebrid magnet submission failed: {exc}") from exc
+        magnet_id = int((magnet_info or {}).get("id") or 0)
+        if magnet_id <= 0:
+            raise ValueError(f"AllDebrid did not return a magnet ID: {magnet_info}")
+        status_info: Dict[str, Any] = dict(magnet_info or {})
+        try:
+            refreshed = client.magnet_status(magnet_id, include_files=True)
+            if isinstance(refreshed, dict):
+                status_info.update(refreshed)
+        except Exception:
+            pass
+        status_code = status_info.get("statusCode")
+        ready = bool(status_info.get("ready")) or status_code == 4
+        status_label = str(status_info.get("status") or "").strip() or ("ready" if ready else "queued")
+        filename = str(status_info.get("filename") or status_info.get("name") or "").strip()
+        files_raw = status_info.get("files") or []
+        files: List[Dict[str, Any]] = []
+        try:
+            for node in self._flatten_files(files_raw):
+                name = str(node.get("name") or node.get("n") or "").strip()
+                if not name:
+                    continue
+                files.append({
+                    "name": name,
+                    "size": node.get("size") or node.get("s") or 0,
+                })
+        except Exception:
+            files = []
+        data: Dict[str, Any] = {
+            "magnet_id": magnet_id,
+            "status": status_label,
+            "ready": ready,
+            "filename": filename,
+            "hash": str(status_info.get("hash") or "").strip(),
+        }
+        if files:
+            data["files"] = files
+        message = f"Magnet submitted to AllDebrid (ID {magnet_id}, status: {status_label})."
+        if ready and files:
+            message += f" {len(files)} file(s) are ready."
+        self.append_tool_history("magnet-downloader", {
+            "summary": f"{filename or source[:80]} · ID {magnet_id} · {status_label}",
+            "source": source[:1000],
+            "magnet_id": magnet_id,
+            "status": status_label,
+            "filename": filename,
+        })
+        return {"ok": True, "message": message, "data": data}
 
     def download(self, result: SearchResult, output_dir: Path) -> Optional[Path]:
         """Download an AllDebrid SearchResult into output_dir.

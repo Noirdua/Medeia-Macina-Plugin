@@ -582,11 +582,9 @@ class Soulseek(Plugin):
                     await client.start()
                     await client.login()
                 except Exception as exc:
-                    log(
-                        f"[soulseek] Login failed: {type(exc).__name__}: {exc}",
-                        file=sys.stderr
-                    )
-                    return [], {}
+                    message = f"Soulseek login failed ({type(exc).__name__}): {exc}"
+                    log(f"[soulseek] {message}", file=sys.stderr)
+                    raise RuntimeError(message) from exc
 
                 search_request: Any = None
                 try:
@@ -594,11 +592,9 @@ class Soulseek(Plugin):
                     summary = await self._collect_results(search_request, timeout=timeout)
                     return self._flatten_results(search_request)[:limit], summary
                 except Exception as exc:
-                    log(
-                        f"[soulseek] Search error: {type(exc).__name__}: {exc}",
-                        file=sys.stderr
-                    )
-                    return [], {}
+                    message = f"Soulseek search failed ({type(exc).__name__}): {exc}"
+                    log(f"[soulseek] {message}", file=sys.stderr)
+                    raise RuntimeError(message) from exc
                 finally:
                     # Best-effort: try to cancel/close the search request before stopping
                     # the client to reduce stray reply spam.
@@ -783,6 +779,8 @@ class Soulseek(Plugin):
                      artist_display[:32]),
                     ("Album",
                      album_display[:32]),
+                    ("Type",
+                     item["ext"].lstrip(".").upper() or "?"),
                     ("Size",
                      f"{size_mb} MB"),
                 ]
