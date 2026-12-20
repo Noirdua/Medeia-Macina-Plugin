@@ -42,6 +42,27 @@ def _repo_root() -> Path:
         return Path(os.getcwd())
 
 
+def _resolve_cli_frontend_dir() -> Optional[Path]:
+    """Locate the Medeia-Macina-CLI checkout for the Lua one-shot bridge."""
+    candidates: List[Path] = []
+    for env_key in ("MEDEIA_CLI_PATH", "MM_CLI_PATH"):
+        raw = str(os.environ.get(env_key) or "").strip()
+        if raw:
+            candidates.append(Path(raw))
+    repo_root = _repo_root()
+    candidates.append(repo_root)
+    parent = repo_root.parent
+    for name in ("Medeia-Macina-CLI", "Medios-Macina", "Medeia-Macina"):
+        candidates.append(parent / name)
+    for candidate in candidates:
+        try:
+            if (candidate / "scripts" / "cli_entry.py").is_file() or (candidate / "CLI.py").is_file():
+                return candidate.resolve()
+        except Exception:
+            continue
+    return None
+
+
 def _playlist_store_path() -> Path:
     return _repo_root() / "mpv_playlists.json"
 
@@ -2947,6 +2968,26 @@ def _start_mpv(
         if isinstance(mpv_log_path, str) and mpv_log_path.strip():
             extra_args.append(f"--log-file={mpv_log_path}")
             extra_args.append("--msg-level=cplayer=info,ffmpeg=error,ipc=warn")
+
+        # Point the bundled Lua UI at this Python/CLI checkout for one-shot commands.
+        try:
+            cli_root = _resolve_cli_frontend_dir()
+            if cli_root:
+                script_opts: List[str] = []
+                py_exe = Path(sys.executable)
+                if py_exe.is_file():
+                    script_opts.append(
+                        "medeia-python_path=" + str(py_exe).replace("\\", "/")
+                    )
+                cli_py = cli_root / "CLI.py"
+                if cli_py.is_file():
+                    script_opts.append(
+                        "medeia-cli_path=" + str(cli_py).replace("\\", "/")
+                    )
+                if script_opts:
+                    extra_args.append("--script-opts=" + ",".join(script_opts))
+        except Exception:
+            pass
 
         # Always start MPV with the bundled Lua script via MPV class.
         mpv.start(

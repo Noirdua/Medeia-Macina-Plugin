@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextvars
+
 import fnmatch
 import re
 import sys
@@ -355,6 +357,11 @@ def _resolve_ext_from_meta(meta: Dict[str, Any], mime_type: Optional[str]) -> st
                 break
     return ext
 
+_LAST_SEARCH_TOTAL: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
+    "medeia_hydrus_store_last_search_total", default=None
+)
+
+
 _HYDRUS_INIT_OK_TTL = 60.0
 _HYDRUS_INIT_CHECK_CACHE: dict[tuple[str, str], tuple[float, bool, Optional[str]]] = {}
 
@@ -365,6 +372,14 @@ class HydrusStoreOperations:
     Each instance represents a specific Hydrus client connection.
     Maintains its own HydrusClient.
     """
+
+    @property
+    def _last_search_total(self) -> Optional[int]:
+        return _LAST_SEARCH_TOTAL.get()
+
+    @_last_search_total.setter
+    def _last_search_total(self, value: Optional[int]) -> None:
+        _LAST_SEARCH_TOTAL.set(value)
 
     STORE_TYPE = "hydrusnetwork"
 
@@ -1036,6 +1051,7 @@ class HydrusStoreOperations:
         minimal = bool(kwargs.get("minimal", False))
         url_only = bool(kwargs.get("url_only", False))
         prefix = self._log_prefix()
+        self._last_search_total: int | None = None
 
         try:
             client = self._client
@@ -1673,6 +1689,7 @@ class HydrusStoreOperations:
 
             # Search files with the tags (unless url: search already produced metadata)
             results: list[dict[str, Any]] = []
+            total_matches: int | None = None
 
             if metadata_list is None:
                 file_ids = []
@@ -1726,6 +1743,7 @@ class HydrusStoreOperations:
                         for fid in ids_part:
                             id_set.add(fid)
                     file_ids = list(id_set)
+                    total_matches = len(file_ids)
                     hashes = []
                 else:
                     if not tags:
@@ -1737,6 +1755,7 @@ class HydrusStoreOperations:
                         return_file_ids=True
                     )
                     file_ids, _ = _extract_search_ids(search_result)
+                    total_matches = len(file_ids)
                     hashes = []
 
                 # Fast path: ext-only search. Avoid fetching metadata for an unbounded
@@ -1809,6 +1828,9 @@ class HydrusStoreOperations:
                                         "ext": _resolve_ext_from_meta(meta, mime_type),
                                     }
                                 )
+                        self._last_search_total = (
+                            total_matches if total_matches is not None else len(file_ids)
+                        )
                         return results[:limit]
 
                     # If we only got hashes, fall back to the normal flow below.
@@ -1976,6 +1998,9 @@ class HydrusStoreOperations:
                         continue
                 results = filtered
 
+            self._last_search_total = (
+                total_matches if total_matches is not None else len(results)
+            )
             return results[:limit]
 
         except Exception as exc:

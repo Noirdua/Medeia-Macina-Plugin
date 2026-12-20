@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import random
 import re
 import tempfile
@@ -34,7 +35,23 @@ def get_store_backend_classes() -> Dict[str, Any]:
     return {"hydrusnetwork": HydrusStoreProxy}
 
 
+_LAST_SEARCH_TOTAL: contextvars.ContextVar[int] = contextvars.ContextVar(
+    "medeia_hydrus_last_search_total", default=0
+)
+
+
 class HydrusNetwork(Plugin):
+    @property
+    def last_search_total(self) -> int:
+        return int(_LAST_SEARCH_TOTAL.get() or 0)
+
+    @last_search_total.setter
+    def last_search_total(self, value: Any) -> None:
+        try:
+            _LAST_SEARCH_TOTAL.set(max(0, int(value or 0)))
+        except Exception:
+            _LAST_SEARCH_TOTAL.set(0)
+
     PLUGIN_NAME = "hydrusnetwork"
 
     def api_profile(self) -> Dict[str, Any]:
@@ -361,6 +378,8 @@ class HydrusNetwork(Plugin):
         query_text = str(query or "").strip() or "*"
         if store_name:
             return f"Hydrus: {query_text} @ {store_name}"
+        if bool((filters or {}).get("all_instances")):
+            return f"Hydrus: {query_text} @ *"
         return f"Hydrus: {query_text}"
 
     def get_table_metadata(self, query: str, filters: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -381,25 +400,43 @@ class HydrusNetwork(Plugin):
     ) -> List[SearchResult]:
         _ = kwargs
         max_results = max(0, int(limit or 0))
+        self.last_search_total = 0
         if max_results <= 0:
             return []
 
         target_store = str((filters or {}).get("instance") or (filters or {}).get("store") or "").strip()
+        if target_store.lower() in {"*", "all"}:
+            target_store = ""
         results: List[SearchResult] = []
+        total_matches = 0
         for store_name, backend in self.iter_backends(target_store or None):
-            if len(results) >= max_results:
-                break
             remaining = max_results - len(results)
+            if remaining <= 0:
+                # Results are full, but keep counting other stores for the total.
+                try:
+                    backend.search(query, limit=1)
+                except Exception:
+                    continue
+                backend_total = getattr(backend, "_last_search_total", None)
+                if isinstance(backend_total, (int, float)):
+                    total_matches += int(backend_total)
+                continue
             try:
                 rows = backend.search(query, limit=remaining) or []
             except Exception:
                 continue
+            backend_total = getattr(backend, "_last_search_total", None)
+            if isinstance(backend_total, (int, float)):
+                total_matches += int(backend_total)
+            else:
+                total_matches += len(rows)
             for row in rows:
                 if len(results) >= max_results:
                     break
                 converted = self._search_result_from_backend_row(store_name, row)
                 if converted is not None:
                     results.append(converted)
+        self.last_search_total = max(total_matches, len(results))
         return results
 
     def upload(self, file_path: str, **kwargs: Any) -> str:
@@ -978,6 +1015,8 @@ class HydrusNetwork(Plugin):
         from SYS.utils import split_instance_names
 
         target = str(store_name or "").strip()
+        if target.lower() in {"*", "all"}:
+            target = ""
         names = split_instance_names(target) if target else []
         if names:
             seen: set[str] = set()

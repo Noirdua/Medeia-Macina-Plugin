@@ -438,6 +438,13 @@ def _webp_quality_settings(level: int) -> Dict[str, Any]:
 
 def _stdin_interactive() -> bool:
     try:
+        from SYS import pipeline as _pipeline_ctx
+
+        if hasattr(_pipeline_ctx, "is_background_job") and _pipeline_ctx.is_background_job():
+            return False
+    except Exception:
+        pass
+    try:
         return bool(sys.stdin and sys.stdin.isatty())
     except Exception:
         return False
