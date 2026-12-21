@@ -43,6 +43,12 @@ export class FixedLayout extends HTMLElement {
     #center
     #side
     #zoom
+    currentScale = 1
+    #pointers = new Map()
+    #drag = null
+    #pinch = null
+    #pinchFrame = 0
+    #suppressClick = false
     constructor() {
         super()
 
@@ -53,11 +59,243 @@ export class FixedLayout extends HTMLElement {
             height: 100%;
             display: flex;
             justify-content: center;
+            justify-content: safe center;
             align-items: center;
+            align-items: safe center;
             overflow: auto;
+            overscroll-behavior: contain;
+            touch-action: none;
+            cursor: grab;
+            user-select: none;
+        }
+        :host(.panning) {
+            cursor: grabbing;
         }`)
 
+        this.addEventListener('pointerdown', this.#hostPointerDown)
+        this.addEventListener('pointermove', this.#hostPointerMove, { passive: false })
+        this.addEventListener('pointerup', this.#hostPointerUp)
+        this.addEventListener('pointercancel', this.#hostPointerUp)
+        this.addEventListener('wheel', this.#hostWheel, { passive: false })
         this.#observer.observe(this)
+    }
+    #hostPointerDown = event => this.#onPointerDown(event, { type: 'host' })
+    #hostPointerMove = event => this.#onPointerMove(event, { type: 'host' })
+    #hostPointerUp = event => this.#onPointerUp(event, { type: 'host' })
+    #hostWheel = event => this.#onWheel(event, { type: 'host' })
+    #eventPoint(source, event) {
+        if (source.type === 'iframe') {
+            const rect = source.iframe.getBoundingClientRect()
+            const cssWidth = source.iframe.offsetWidth || rect.width || 1
+            const cssHeight = source.iframe.offsetHeight || rect.height || 1
+            return {
+                x: rect.left + event.clientX * (rect.width / cssWidth),
+                y: rect.top + event.clientY * (rect.height / cssHeight),
+            }
+        }
+        return { x: event.clientX, y: event.clientY }
+    }
+    #clearSelection(source) {
+        try {
+            const doc = source.type === 'iframe' ? source.iframe.contentDocument : document
+            doc?.getSelection?.()?.removeAllRanges()
+        } catch {}
+    }
+    #setPanningCursor(active) {
+        this.classList.toggle('panning', active)
+        for (const iframe of this.#root.querySelectorAll('iframe')) {
+            try {
+                iframe.contentDocument.documentElement.style.cursor = active ? 'grabbing' : 'grab'
+            } catch {}
+        }
+    }
+    #attachFrameInput(doc, iframe) {
+        if (!doc) return
+        const source = { type: 'iframe', iframe }
+        const down = event => this.#onPointerDown(event, source)
+        const move = event => this.#onPointerMove(event, source)
+        const up = event => this.#onPointerUp(event, source)
+        const wheel = event => this.#onWheel(event, source)
+        const click = event => {
+            if (!this.#suppressClick) return
+            event.preventDefault()
+            event.stopPropagation()
+        }
+        doc.addEventListener('pointerdown', down)
+        doc.addEventListener('pointermove', move, { passive: false })
+        doc.addEventListener('pointerup', up)
+        doc.addEventListener('pointercancel', up)
+        doc.addEventListener('wheel', wheel, { passive: false })
+        doc.addEventListener('click', click, true)
+        try {
+            Object.assign(doc.documentElement.style, {
+                cursor: 'grab',
+                touchAction: 'none',
+                userSelect: 'none',
+            })
+        } catch {}
+    }
+    #onPointerDown(event, source) {
+        if (event.pointerType === 'mouse' && event.button !== 0 && event.button !== 1) return
+        const point = this.#eventPoint(source, event)
+        this.#pointers.set(event.pointerId, { ...point, source })
+        try {
+            if (source.type === 'host') this.setPointerCapture(event.pointerId)
+            else event.target?.setPointerCapture?.(event.pointerId)
+        } catch {}
+        if (this.#pointers.size === 1) {
+            this.#pinch = null
+            this.#drag = {
+                pointerId: event.pointerId,
+                startX: point.x,
+                startY: point.y,
+                scrollLeft: this.scrollLeft,
+                scrollTop: this.scrollTop,
+                moved: false,
+                source,
+            }
+        } else if (this.#pointers.size === 2) {
+            this.#drag = null
+            this.#startPinch()
+        }
+    }
+    #onPointerMove(event, source) {
+        const tracked = this.#pointers.get(event.pointerId)
+        if (!tracked) return
+        const point = this.#eventPoint(source, event)
+        tracked.x = point.x
+        tracked.y = point.y
+        if (this.#pointers.size >= 2) {
+            if (event.cancelable) event.preventDefault()
+            if (!this.#pinchFrame) {
+                this.#pinchFrame = requestAnimationFrame(() => {
+                    this.#pinchFrame = 0
+                    this.#updatePinch()
+                })
+            }
+            return
+        }
+        const drag = this.#drag
+        if (!drag || drag.pointerId !== event.pointerId) return
+        const dx = point.x - drag.startX
+        const dy = point.y - drag.startY
+        if (!drag.moved) {
+            if (event.pointerType === 'mouse' && Math.hypot(dx, dy) < 4) return
+            drag.moved = true
+            this.#setPanningCursor(true)
+            this.#clearSelection(source)
+            this.#clearSelection({ type: 'host' })
+        }
+        if (event.cancelable) event.preventDefault()
+        this.scrollLeft = drag.scrollLeft - dx
+        this.scrollTop = drag.scrollTop - dy
+    }
+    #onPointerUp(event, source) {
+        const tracked = this.#pointers.get(event.pointerId)
+        if (!tracked) return
+        const drag = this.#drag
+        if (drag?.pointerId === event.pointerId && drag.moved) {
+            this.#suppressClick = true
+            setTimeout(() => { this.#suppressClick = false }, 0)
+        }
+        this.#pointers.delete(event.pointerId)
+        try {
+            if (source.type === 'host') this.releasePointerCapture?.(event.pointerId)
+            else event.target?.releasePointerCapture?.(event.pointerId)
+        } catch {}
+        if (this.#pointers.size === 1) {
+            this.#pinch = null
+            const [id, remaining] = [...this.#pointers.entries()][0]
+            this.#drag = {
+                pointerId: id,
+                startX: remaining.x,
+                startY: remaining.y,
+                scrollLeft: this.scrollLeft,
+                scrollTop: this.scrollTop,
+                moved: false,
+                source: remaining.source,
+            }
+        } else if (this.#pointers.size === 0) {
+            if (this.#pinchFrame) {
+                cancelAnimationFrame(this.#pinchFrame)
+                this.#pinchFrame = 0
+            }
+            this.#drag = null
+            this.#pinch = null
+            this.#setPanningCursor(false)
+        }
+    }
+    #startPinch() {
+        const points = [...this.#pointers.values()].slice(0, 2)
+        if (points.length < 2) return
+        const [a, b] = points
+        const rect = this.getBoundingClientRect()
+        const scale = Number(this.currentScale) || 1
+        const focalX = (a.x + b.x) / 2
+        const focalY = (a.y + b.y) / 2
+        const localX = focalX - rect.left
+        const localY = focalY - rect.top
+        this.#pinch = {
+            distance: Math.hypot(b.x - a.x, b.y - a.y) || 1,
+            scale,
+            contentX: (this.scrollLeft + localX) / scale,
+            contentY: (this.scrollTop + localY) / scale,
+            startMidX: focalX,
+            startMidY: focalY,
+        }
+    }
+    #updatePinch() {
+        const pinch = this.#pinch
+        if (!pinch) return
+        const points = [...this.#pointers.values()].slice(0, 2)
+        if (points.length < 2) return
+        const [a, b] = points
+        const distance = Math.hypot(b.x - a.x, b.y - a.y) || 1
+        const nextScale = Math.max(0.25, Math.min(8, pinch.scale * distance / pinch.distance))
+        const midX = (a.x + b.x) / 2
+        const midY = (a.y + b.y) / 2
+        const rect = this.getBoundingClientRect()
+        const localX = midX - rect.left
+        const localY = midY - rect.top
+        const changed = Math.abs(nextScale - (Number(this.currentScale) || 1)) > 0.001
+        if (changed) {
+            this.setAttribute('zoom', String(nextScale))
+            this.dispatchEvent(new CustomEvent('zoomchange', { detail: { scale: nextScale } }))
+        }
+        this.scrollLeft = Math.max(0, pinch.contentX * nextScale - localX)
+        this.scrollTop = Math.max(0, pinch.contentY * nextScale - localY)
+    }
+    #applyZoomAt(nextScale, clientX, clientY) {
+        const oldScale = Number(this.currentScale) || 1
+        const scale = Math.max(0.25, Math.min(8, nextScale))
+        if (Math.abs(scale - oldScale) < 0.001) return
+        const rect = this.getBoundingClientRect()
+        const localX = clientX - rect.left
+        const localY = clientY - rect.top
+        const contentX = (this.scrollLeft + localX) / oldScale
+        const contentY = (this.scrollTop + localY) / oldScale
+        this.setAttribute('zoom', String(scale))
+        this.scrollLeft = Math.max(0, contentX * scale - localX)
+        this.scrollTop = Math.max(0, contentY * scale - localY)
+        this.dispatchEvent(new CustomEvent('zoomchange', { detail: { scale } }))
+    }
+    #onWheel(event, source) {
+        if (event.ctrlKey || event.metaKey) {
+            if (event.cancelable) event.preventDefault()
+            const point = this.#eventPoint(source, event)
+            const oldScale = Number(this.currentScale) || 1
+            const factor = Math.max(0.75, Math.min(1.35, Math.exp(-event.deltaY * 0.0015)))
+            this.#applyZoomAt(oldScale * factor, point.x, point.y)
+            return
+        }
+        if (event.cancelable) event.preventDefault()
+        const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.clientHeight : 1
+        this.scrollLeft += event.deltaX * unit
+        this.scrollTop += event.deltaY * unit
+    }
+    panBy(dx, dy) {
+        this.scrollLeft += dx
+        this.scrollTop += dy
     }
     attributeChangedCallback(name, _, value) {
         switch (name) {
@@ -80,6 +318,7 @@ export class FixedLayout extends HTMLElement {
             border: '0',
             display: 'none',
             overflow: 'hidden',
+            touchAction: 'none',
         })
         // `allow-scripts` is needed for events because of WebKit bug
         // https://bugs.webkit.org/show_bug.cgi?id=218086
@@ -91,6 +330,7 @@ export class FixedLayout extends HTMLElement {
         return new Promise(resolve => {
             iframe.addEventListener('load', () => {
                 const doc = iframe.contentDocument
+                this.#attachFrameInput(doc, iframe)
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 const { width, height } = getViewport(doc, this.defaultViewport)
                 resolve({
@@ -132,6 +372,7 @@ export class FixedLayout extends HTMLElement {
                             right.height ?? blankHeight)))
             ) || 1
 
+        this.currentScale = scale
         const transform = frame => {
             let { element, iframe, width, height, blank, onZoom } = frame
             if (!iframe) return
@@ -305,6 +546,9 @@ export class FixedLayout extends HTMLElement {
         const s = this.rtl ? this.#goRight() : this.#goLeft()
         if (!s) return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
     }
+    rerender() {
+        this.#render()
+    }
     getContents() {
         return Array.from(this.#root.querySelectorAll('iframe'), frame => ({
             doc: frame.contentDocument,
@@ -313,6 +557,15 @@ export class FixedLayout extends HTMLElement {
     }
     destroy() {
         this.#observer.unobserve(this)
+        this.removeEventListener('pointerdown', this.#hostPointerDown)
+        this.removeEventListener('pointermove', this.#hostPointerMove)
+        this.removeEventListener('pointerup', this.#hostPointerUp)
+        this.removeEventListener('pointercancel', this.#hostPointerUp)
+        this.removeEventListener('wheel', this.#hostWheel)
+        if (this.#pinchFrame) cancelAnimationFrame(this.#pinchFrame)
+        this.#pointers.clear()
+        this.#drag = null
+        this.#pinch = null
     }
 }
 

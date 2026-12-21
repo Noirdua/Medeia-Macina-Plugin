@@ -93,6 +93,40 @@ body {
     font-size: small;
     color: inherit;
 }
+.pdf-controls {
+    display: none;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    margin-right: 8px;
+    font-size: small;
+    color: inherit;
+}
+body.pdf-mode .font-controls {
+    display: none;
+}
+body.pdf-mode .pdf-controls {
+    display: flex;
+}
+#pdf-zoom-label {
+    min-width: 46px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    color: inherit;
+}
+#pdf-fit {
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: none;
+    border: 0;
+    color: GrayText;
+    font: inherit;
+    cursor: pointer;
+}
+#pdf-fit:hover {
+    background: rgba(0, 0, 0, .1);
+    color: currentcolor;
+}
 #font-size-label {
     min-width: 42px;
     text-align: center;
@@ -436,6 +470,12 @@ body {
         <button id="font-decrease" aria-label="Decrease font size" title="Decrease font size" style="font-size: 12px; font-weight: 700;">A−</button>
         <span id="font-size-label">100%</span>
         <button id="font-increase" aria-label="Increase font size" title="Increase font size" style="font-size: 16px; font-weight: 700;">A+</button>
+    </div>
+    <div class="pdf-controls" aria-label="PDF zoom controls">
+        <button id="pdf-zoom-out" aria-label="Zoom out" title="Zoom out" style="font-size: 16px; font-weight: 700;">−</button>
+        <span id="pdf-zoom-label">Fit</span>
+        <button id="pdf-zoom-in" aria-label="Zoom in" title="Zoom in" style="font-size: 16px; font-weight: 700;">+</button>
+        <button id="pdf-fit" aria-label="Fit page" title="Fit page">Fit</button>
     </div>
 </div>
 <div id="nav-bar" class="toolbar">

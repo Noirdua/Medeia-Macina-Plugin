@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import tempfile
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
@@ -86,6 +89,29 @@ def fetch_remote_book(
     filename_hint: str = "",
     timeout: float = 300.0,
 ) -> Tuple[bytes, str, str]:
+    path, content_type, filename = cached_remote_book(
+        url,
+        instance=instance,
+        filename_hint=filename_hint,
+        timeout=timeout,
+    )
+    return path.read_bytes(), content_type, filename
+
+
+def _reader_cache_dir():
+    cache = Path(tempfile.gettempdir()) / "medeia-reader-cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    return cache
+
+
+def cached_remote_book(
+    url: str,
+    *,
+    instance: str = "",
+    filename_hint: str = "",
+    timeout: float = 300.0,
+) -> Tuple[Path, str, str]:
+    """Download a remote book once into a temp cache and return (path, mime, filename)."""
     text = str(url or "").strip()
     parsed = urlparse(text)
     if parsed.scheme.lower() not in {"http", "https"}:
@@ -96,79 +122,134 @@ def fetch_remote_book(
     path_ext = book_extension(parsed.path or "")
     if not hydrus_file and not hint_ext and not path_ext:
         raise ValueError("URL is not a supported ebook file.")
-    headers = {
-        "User-Agent": "Medeia-Macina reader/1.0",
-    }
-    if hydrus_file:
-        headers.update(_hydrus_headers_for_url(text, instance))
-    try:
-        response = requests.get(text, headers=headers, timeout=(15.0, max(30.0, float(timeout))), stream=True)
-    except Exception as exc:
-        raise ValueError(f"Could not fetch book URL: {exc}") from exc
-    try:
-        if response.status_code != 200:
-            raise ValueError(f"Book URL returned HTTP {response.status_code}.")
-        data = response.content
-        content_type = str(response.headers.get("Content-Type") or "").split(";", 1)[0].strip()
-    finally:
-        try:
-            response.close()
-        except Exception:
-            pass
-    if not data:
-        raise ValueError("Book URL returned an empty file.")
     ext = path_ext or hint_ext or "epub"
-    if not content_type or content_type == "application/octet-stream":
-        content_type = BOOK_MIMES.get(ext, "application/octet-stream")
     filename = str(filename_hint or "").strip()
     if not filename:
         filename = Path(parsed.path).name if path_ext else f"book.{ext}"
     if not filename:
         filename = f"book.{ext}"
-    return data, content_type, filename
-
-
-DEFAULT_READER_SETTINGS = {
-    "theme": "auto",
-    "default_flow": "paginated",
-    "font_scale": 100,
-    "line_spacing": "1.4",
-    "justify_text": True,
-    "hyphenate": True,
-}
-
-
-def reader_settings(config: Optional[dict] = None) -> dict:
-    if config is None:
+    cache = _reader_cache_dir()
+    key = hashlib.sha256(f"{text}|{instance}|{filename}".encode("utf-8", errors="ignore")).hexdigest()[:32]
+    data_path = cache / f"{key}.bin"
+    meta_path = cache / f"{key}.json"
+    if data_path.is_file() and data_path.stat().st_size > 0:
+        content_type = BOOK_MIMES.get(ext, "application/octet-stream")
         try:
-            from SYS.config import load_config
-            config = load_config()
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict) and meta.get("content_type"):
+                content_type = str(meta["content_type"])
+            if isinstance(meta, dict) and meta.get("filename"):
+                filename = str(meta["filename"])
         except Exception:
-            config = {}
-    raw = ((config or {}).get("plugin") or {}).get("foliate")
-    if not isinstance(raw, dict):
-        raw = {}
-    settings = dict(DEFAULT_READER_SETTINGS)
-    theme = str(raw.get("theme") or settings["theme"]).strip().lower()
-    if theme in {"auto", "light", "dark", "sepia"}:
-        settings["theme"] = theme
-    flow = str(raw.get("default_flow") or settings["default_flow"]).strip().lower()
-    if flow in {"paginated", "scrolled"}:
-        settings["default_flow"] = flow
+            pass
+        return data_path, content_type, filename
+
+    headers = {"User-Agent": "Medeia-Macina reader/1.0"}
+    if hydrus_file:
+        headers.update(_hydrus_headers_for_url(text, instance))
     try:
-        settings["font_scale"] = max(70, min(200, int(raw.get("font_scale", settings["font_scale"]) or 100)))
-    except (TypeError, ValueError):
-        settings["font_scale"] = 100
-    spacing = str(raw.get("line_spacing") or settings["line_spacing"]).strip()
-    if spacing in {"1.2", "1.4", "1.6", "1.8", "2.0"}:
-        settings["line_spacing"] = spacing
+        response = requests.get(
+            text,
+            headers=headers,
+            timeout=(15.0, max(30.0, float(timeout))),
+            stream=True,
+        )
+    except Exception as exc:
+        raise ValueError(f"Could not fetch book URL: {exc}") from exc
+    part_path = cache / f"{key}.part"
+    try:
+        if response.status_code != 200:
+            raise ValueError(f"Book URL returned HTTP {response.status_code}.")
+        content_type = str(response.headers.get("Content-Type") or "").split(";", 1)[0].strip()
+        if not content_type or content_type == "application/octet-stream":
+            content_type = BOOK_MIMES.get(ext, "application/octet-stream")
+        with part_path.open("wb") as handle:
+            for chunk in response.iter_content(chunk_size=262144):
+                if chunk:
+                    handle.write(chunk)
+        if not part_path.is_file() or part_path.stat().st_size <= 0:
+            raise ValueError("Book URL returned an empty file.")
+        part_path.replace(data_path)
+        try:
+            meta_path.write_text(
+                json.dumps({"content_type": content_type, "filename": filename}),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        return data_path, content_type, filename
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Could not cache book URL: {exc}") from exc
+    finally:
+        try:
+            response.close()
+        except Exception:
+            pass
+        try:
+            if part_path.exists():
+                part_path.unlink()
+        except Exception:
+            pass
+
+
+def _cfg_lookup(mapping, key, default=None):
+    if not isinstance(mapping, dict):
+        return default
+    wanted = str(key or "").strip().lower()
+    for existing, value in mapping.items():
+        if str(existing or "").strip().lower() == wanted:
+            return value
+    return default
+
+
+def reader_settings(config=None) -> dict:
+    """Return normalized reader settings from plugin config plus defaults."""
+    defaults = {
+        "theme": "auto",
+        "default_flow": "paginated",
+        "font_scale": 100,
+        "line_spacing": "1.4",
+        "justify_text": True,
+        "hyphenate": True,
+    }
+    plugin_section = {}
+    if isinstance(config, dict):
+        plugin_section = config.get("plugin")
+    if not isinstance(plugin_section, dict):
+        plugin_section = {}
+    raw = {}
+    folded = {str(key).strip().lower(): value for key, value in plugin_section.items()}
+    for name in ("foliate", "foliate-js", "ebook"):
+        block = folded.get(name)
+        if isinstance(block, dict):
+            raw = block
+            break
+    settings = dict(defaults)
+    theme = str(_cfg_lookup(raw, "theme", defaults["theme"]) or defaults["theme"]).strip().lower()
+    if theme not in {"auto", "light", "dark", "sepia"}:
+        theme = defaults["theme"]
+    settings["theme"] = theme
+    flow = str(_cfg_lookup(raw, "default_flow", defaults["default_flow"]) or defaults["default_flow"]).strip().lower()
+    if flow not in {"paginated", "scrolled"}:
+        flow = defaults["default_flow"]
+    settings["default_flow"] = flow
+    try:
+        scale = int(float(_cfg_lookup(raw, "font_scale", defaults["font_scale"])))
+    except Exception:
+        scale = defaults["font_scale"]
+    settings["font_scale"] = max(70, min(200, scale))
+    spacing_raw = _cfg_lookup(raw, "line_spacing", defaults["line_spacing"])
+    try:
+        spacing = float(spacing_raw)
+    except Exception:
+        spacing = float(defaults["line_spacing"])
+    spacing = max(1.0, min(2.5, spacing))
+    settings["line_spacing"] = f"{spacing:g}" if spacing != int(spacing) else f"{spacing:.1f}"
     for key in ("justify_text", "hyphenate"):
-        if key in raw:
-            value = raw.get(key)
-            if isinstance(value, bool):
-                settings[key] = value
-            elif isinstance(value, str):
-                settings[key] = value.strip().lower() in {"1", "true", "yes", "on"}
-            else:
-                settings[key] = bool(value)
+        value = _cfg_lookup(raw, key, defaults[key])
+        if isinstance(value, str):
+            value = value.strip().lower() not in {"", "0", "false", "no", "off"}
+        settings[key] = bool(value) if value is not None else defaults[key]
     return settings

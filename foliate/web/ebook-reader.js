@@ -79,6 +79,10 @@ class Reader {
     #tocView
     annotations = new Map()
     annotationsByValue = new Map()
+    isPdf = false
+    pdfZoomMode = 'fit'
+    pdfZoom = 1
+    menu = null
     closeSideBar() {
         $('#dimming-overlay').classList.remove('show')
         $('#side-bar').classList.remove('show')
@@ -96,6 +100,64 @@ class Reader {
     }
     adjustFontScale(delta) {
         this.setFontScale((Number(this.style.fontScale) || 100) + delta)
+    }
+    updatePdfZoomLabel() {
+        const label = $('#pdf-zoom-label')
+        if (!label) return
+        label.textContent = this.pdfZoomMode === 'fit'
+            ? 'Fit'
+            : `${Math.round(this.pdfZoom * 100)}%`
+    }
+    configurePdfMode(isPdf) {
+        this.isPdf = Boolean(isPdf)
+        document.body.classList.toggle('pdf-mode', this.isPdf)
+        if (this.menu?.groups) {
+            for (const name of ['fontSize', 'spacing', 'layout']) {
+                const group = this.menu.groups[name]
+                if (group?.element) group.element.style.display = this.isPdf ? 'none' : ''
+            }
+        }
+        this.pdfZoomMode = 'fit'
+        this.pdfZoom = 1
+        if (this.isPdf) {
+            const renderer = this.view?.renderer
+            if (renderer) {
+                renderer.addEventListener('zoomchange', event => {
+                    const scale = Number(event.detail?.scale)
+                    if (!Number.isFinite(scale)) return
+                    this.pdfZoomMode = 'custom'
+                    this.pdfZoom = scale
+                    this.updatePdfZoomLabel()
+                })
+                renderer.setAttribute('zoom', 'fit-page')
+            }
+        }
+        this.updatePdfZoomLabel()
+    }
+    adjustPdfZoom(direction) {
+        if (!this.isPdf) return
+        const renderer = this.view?.renderer
+        if (!renderer) return
+        if (this.pdfZoomMode === 'fit' || !Number.isFinite(this.pdfZoom)) {
+            this.pdfZoom = Number(renderer.currentScale) || 1
+            this.pdfZoomMode = 'custom'
+        }
+        const factor = direction > 0 ? 1.2 : 1 / 1.2
+        this.pdfZoom = Math.max(0.25, Math.min(8, this.pdfZoom * factor))
+        renderer.setAttribute('zoom', String(this.pdfZoom))
+        this.updatePdfZoomLabel()
+    }
+    resetPdfZoom() {
+        if (!this.isPdf) return
+        this.pdfZoomMode = 'fit'
+        this.pdfZoom = 1
+        this.view?.renderer?.setAttribute('zoom', 'fit-page')
+        this.updatePdfZoomLabel()
+    }
+    handlePdfResize() {
+        if (!this.isPdf) return
+        this.view?.renderer?.rerender?.()
+        if (this.pdfZoomMode === 'fit') this.updatePdfZoomLabel()
     }
     setBookSearchVisible(visible) {
         const resultsWrap = $('#search-results-wrap')
@@ -277,6 +339,7 @@ class Reader {
             },
         ])
         menu.element.classList.add('menu')
+        this.menu = menu
 
         $('#menu-button').append(menu.element)
         $('#menu-button > button').addEventListener('click', () =>
@@ -296,6 +359,11 @@ class Reader {
         if (label) label.textContent = `${initialScale}%`
         $('#font-decrease')?.addEventListener('click', () => this.adjustFontScale(-10))
         $('#font-increase')?.addEventListener('click', () => this.adjustFontScale(10))
+        $('#pdf-zoom-out')?.addEventListener('click', () => this.adjustPdfZoom(-1))
+        $('#pdf-zoom-in')?.addEventListener('click', () => this.adjustPdfZoom(1))
+        $('#pdf-fit')?.addEventListener('click', () => this.resetPdfZoom())
+        window.addEventListener('resize', () => this.handlePdfResize())
+        window.visualViewport?.addEventListener('resize', () => this.handlePdfResize())
     }
     async open(file) {
         this.view = document.createElement('foliate-view')
@@ -305,6 +373,7 @@ class Reader {
         this.view.addEventListener('relocate', this.#onRelocate.bind(this))
 
         const { book } = this.view
+        this.configurePdfMode(book.format === 'pdf')
         book.transformTarget?.addEventListener('data', ({ detail }) => {
             detail.data = Promise.resolve(detail.data).catch(e => {
                 console.error(new Error(`Failed to load ${detail.name}`, { cause: e }))
@@ -455,8 +524,21 @@ class Reader {
         if (event.target instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName)) return
         if (k === 'ArrowLeft' || k === 'h') this.view.goLeft()
         else if (k === 'ArrowRight' || k === 'l') this.view.goRight()
-        else if (k === '+' || k === '=') this.adjustFontScale(10)
-        else if (k === '-' || k === '_') this.adjustFontScale(-10)
+        else if (k === '+' || k === '=') {
+            if (this.isPdf) this.adjustPdfZoom(1)
+            else this.adjustFontScale(10)
+        } else if (k === '-' || k === '_') {
+            if (this.isPdf) this.adjustPdfZoom(-1)
+            else this.adjustFontScale(-10)
+        } else if (this.isPdf && k === '0') this.resetPdfZoom()
+        else if (this.isPdf && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            const key = k.toLowerCase()
+            const step = 90
+            if (key === 'a') this.view?.renderer?.panBy?.(-step, 0)
+            else if (key === 'd') this.view?.renderer?.panBy?.(step, 0)
+            else if (key === 'w') this.view?.renderer?.panBy?.(0, -step)
+            else if (key === 's') this.view?.renderer?.panBy?.(0, step)
+        }
     }
     #onLoad({ detail: { doc } }) {
         doc.addEventListener('keydown', this.#handleKeydown.bind(this))
@@ -544,6 +626,63 @@ const fetchBookSource = async url => {
     throw lastError
 }
 
+const fetchRange = async (url, start, end) => {
+    let lastError = null
+    for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+            const headers = {}
+            if (end > start) headers.Range = `bytes=${start}-${end - 1}`
+            const response = await fetch(url, { headers, cache: 'no-store' })
+            if (!response.ok && response.status !== 206) {
+                let detail = ''
+                try {
+                    const text = await response.text()
+                    detail = text.trim().slice(0, 160)
+                } catch {}
+                throw new Error(`Could not load book (${response.status}${detail ? `: ${detail}` : ''})`)
+            }
+            return response
+        } catch (error) {
+            lastError = error
+            if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)))
+        }
+    }
+    throw lastError
+}
+
+const createRangeFile = async (url, filename, mime) => {
+    const probe = await fetchRange(url, 0, 1)
+    let total = 0
+    const contentRange = probe.headers.get('Content-Range') || ''
+    const match = /\/(\d+)\s*$/.exec(contentRange)
+    if (match) {
+        total = Number(match[1])
+        try { await probe.arrayBuffer() } catch {}
+    } else {
+        const buffer = await probe.arrayBuffer()
+        total = buffer.byteLength
+    }
+    if (!total) throw new Error('Could not determine PDF size.')
+    return {
+        name: filename,
+        size: total,
+        type: mime || probe.headers.get('Content-Type') || 'application/pdf',
+        slice(start, end) {
+            const from = Math.max(0, Number(start) || 0)
+            const to = Math.max(from, Math.min(total, Number(end) || 0))
+            return {
+                async arrayBuffer() {
+                    if (to <= from) return new ArrayBuffer(0)
+                    const response = await fetchRange(url, from, to)
+                    const buffer = await response.arrayBuffer()
+                    if (response.status === 200) return buffer.slice(from, to)
+                    return buffer
+                },
+            }
+        },
+    }
+}
+
 const params = new URLSearchParams(location.search)
 const src = params.get('src') || params.get('url')
 const filename = params.get('filename') || 'book.epub'
@@ -562,29 +701,57 @@ if (src) {
         } catch {
             readerSettings = {}
         }
-        let response
-        try {
-            response = await fetchBookSource(src)
-        } catch (proxyError) {
-            // Fallback for URLs that are directly reachable from the browser
-            // (e.g. Hydrus file URLs with a session key) if the API proxy fails.
-            let directUrl = ''
+        const directFallbackUrl = () => {
             try {
-                directUrl = new URL(src, location.href).searchParams.get('url') || ''
-            } catch {}
-            if (directUrl && /^https?:\/\//i.test(directUrl)) {
-                try {
-                    response = await fetchBookSource(directUrl)
-                } catch {
-                    throw proxyError
-                }
-            } else {
-                throw proxyError
+                const value = new URL(src, location.href).searchParams.get('url') || ''
+                return /^https?:\/\//i.test(value) ? value : ''
+            } catch {
+                return ''
             }
         }
-        const blob = await response.blob()
-        const file = new File([blob], filename, { type: mime || blob.type || '' })
-        await open(file)
+        const lowerName = String(filename || '').toLowerCase()
+        const isPdf = String(mime || '').toLowerCase() === 'application/pdf'
+            || lowerName.endsWith('.pdf')
+        if (isPdf) {
+            // Load PDFs through byte-range requests instead of one large fetch.
+            // This keeps the initial transfer tiny and lets PDF.js stream pages.
+            let rangeFile
+            try {
+                rangeFile = await createRangeFile(src, filename, mime || 'application/pdf')
+            } catch (proxyError) {
+                const direct = directFallbackUrl()
+                if (direct) {
+                    try {
+                        rangeFile = await createRangeFile(direct, filename, mime || 'application/pdf')
+                    } catch {
+                        throw proxyError
+                    }
+                } else {
+                    throw proxyError
+                }
+            }
+            const { makeBook } = await import('./foliate/view.js')
+            await open(await makeBook(rangeFile))
+        } else {
+            let response
+            try {
+                response = await fetchBookSource(src)
+            } catch (proxyError) {
+                const direct = directFallbackUrl()
+                if (direct) {
+                    try {
+                        response = await fetchBookSource(direct)
+                    } catch {
+                        throw proxyError
+                    }
+                } else {
+                    throw proxyError
+                }
+            }
+            const blob = await response.blob()
+            const file = new File([blob], filename, { type: mime || blob.type || '' })
+            await open(file)
+        }
         if (readerTitle) document.title = readerTitle
     })().catch(error => {
         console.error(error)
