@@ -37,7 +37,50 @@ class FoliatePlugin(Plugin):
 
     @classmethod
     def config_schema(cls) -> List[Dict[str, Any]]:
-        return []
+        return [
+            {
+                "key": "theme",
+                "label": "Reader Theme",
+                "default": "auto",
+                "choices": ["auto", "light", "dark", "sepia"],
+                "help": "Color theme for the ebook reader tab.",
+            },
+            {
+                "key": "default_flow",
+                "label": "Reading Layout",
+                "default": "paginated",
+                "choices": ["paginated", "scrolled"],
+                "help": "Paginated columns or continuous vertical scrolling.",
+            },
+            {
+                "key": "font_scale",
+                "label": "Font Scale (%)",
+                "type": "integer",
+                "default": 100,
+                "help": "Base text size percentage (70-200).",
+            },
+            {
+                "key": "line_spacing",
+                "label": "Line Spacing",
+                "default": "1.4",
+                "choices": ["1.2", "1.4", "1.6", "1.8", "2.0"],
+                "help": "Paragraph line height.",
+            },
+            {
+                "key": "justify_text",
+                "label": "Justify Text",
+                "type": "boolean",
+                "default": True,
+                "help": "Align paragraphs to both margins.",
+            },
+            {
+                "key": "hyphenate",
+                "label": "Hyphenate Text",
+                "type": "boolean",
+                "default": True,
+                "help": "Allow automatic hyphenation in justified text.",
+            },
+        ]
 
     def validate(self) -> bool:
         return True
