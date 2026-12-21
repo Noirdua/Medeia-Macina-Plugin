@@ -569,7 +569,7 @@ class Torrent(Plugin):
     PLUGIN_VERSION = "1.1.0"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Torrent site search and BitTorrent download (The Pirate Bay, YTS, Nyaa, 1337x)."
-    PLUGIN_REQUIRES = ("libtorrent", "1337x")
+    PLUGIN_REQUIRES = ("1337x",)
     QUERY_ARG_CHOICES = {
         "category": ["movies", "tv", "games", "music", "apps", "anime", "documentaries", "other", "xxx"],
         "cat": ["movies", "tv", "games", "music", "apps", "anime", "documentaries", "other", "xxx"],
@@ -589,6 +589,41 @@ class Torrent(Plugin):
         ("Peers", "peers", "Title"),
         ("Error", "error", "Title"),
     )
+    PLUGIN_TOOLS = (
+        {
+            "id": "torrent-manager",
+            "label": "Torrent Downloads",
+            "description": "Add magnet links or .torrent URLs and manage local BitTorrent downloads with pause, resume, stop, completed history, and clearing completed records.",
+            "submit_label": "Add torrent",
+            "ui": "torrent-manager",
+            "fields": [
+                {
+                    "key": "source",
+                    "label": "Magnet link, info hash, or .torrent URL",
+                    "type": "textarea",
+                    "required": False,
+                    "placeholder": "magnet:?xt=urn:btih:…",
+                    "help": "Paste a magnet link or .torrent URL, then use Add torrent below.",
+                },
+                {
+                    "key": "title",
+                    "label": "Title (optional)",
+                    "type": "text",
+                    "required": False,
+                    "placeholder": "Optional display name",
+                    "help": "Used for the job name before torrent metadata arrives.",
+                },
+                {
+                    "key": "download_dir",
+                    "label": "Download folder (optional)",
+                    "type": "path",
+                    "required": False,
+                    "placeholder": "e.g. C:\\Users\\You\\Downloads",
+                    "help": "Folder where this torrent is saved. Leave blank to use the plugin's configured incomplete/complete folders.",
+                },
+            ],
+        },
+    )
 
     @classmethod
     def config_schema(cls) -> List[Dict[str, Any]]:
@@ -597,9 +632,9 @@ class Torrent(Plugin):
                 "key": "downloader",
                 "label": "Downloader",
                 "type": "enum",
-                "choices": ["alldebrid", "libtorrent"],
-                "default": "alldebrid",
-                "help": "alldebrid sends magnets to AllDebrid. libtorrent downloads locally.",
+                "choices": ["alldebrid", "aria2", "libtorrent"],
+                "default": "aria2",
+                "help": "alldebrid sends magnets to AllDebrid. aria2-next downloads locally with resume/pause support (libtorrent is kept as a legacy alias for the local engine).",
             },
             {
                 "key": "incomplete_dir",
@@ -616,6 +651,13 @@ class Torrent(Plugin):
                 "help": "Finished torrents. Empty = plugins/torrent/complete",
             },
             {
+                "key": "aria2_path",
+                "label": "aria2c path (optional)",
+                "type": "path",
+                "default": "",
+                "help": "Optional path to an aria2-next/aria2c executable. Empty uses the bundled aria2-next binary or PATH (auto-downloaded on Windows if missing).",
+            },
+            {
                 "key": "auto_resume",
                 "label": "Resume downloads on startup",
                 "type": "boolean",
@@ -626,8 +668,8 @@ class Torrent(Plugin):
 
     def config_helper_text(self) -> str:
         return (
-            "Choose AllDebrid or libtorrent. "
-            "libtorrent stores incomplete/complete under the plugin folder by default."
+            "Choose AllDebrid or aria2. "
+            "aria2-next runs a local BitTorrent engine with pause, resume, stop, and completed job history."
         )
 
     @staticmethod
@@ -751,8 +793,8 @@ class Torrent(Plugin):
 
     def _downloader_mode(self) -> str:
         mode = str(self.plugin_setting("downloader", default="") or "").strip().lower()
-        if mode in {"libtorrent", "local", "internal", "bittorrent"}:
-            return "libtorrent"
+        if mode in {"libtorrent", "aria2", "local", "internal", "bittorrent"}:
+            return "aria2"
         return "alldebrid"
 
     def _storage_dirs(self) -> tuple[Path, Path]:
@@ -936,24 +978,128 @@ class Torrent(Plugin):
             pass
         return magnet
 
+    def _engine(self):
+        from plugins.torrent import engine as engine_mod
+
+        engine = engine_mod._ENGINE
+        if engine is None:
+            engine = engine_mod.TorrentEngine()
+            engine_mod._ENGINE = engine
+        incomplete, complete = self._storage_dirs()
+        engine.set_dirs(incomplete, complete)
+        engine.set_auto_resume(self._auto_resume())
+        try:
+            aria2_path = str(self.plugin_setting("aria2_path", "aria2c path", default="") or "").strip()
+        except Exception:
+            aria2_path = ""
+        if aria2_path:
+            engine.set_aria2_path(aria2_path)
+        engine.ensure()
+        return engine
+
+    @staticmethod
+    def _tool_job_id(inputs: Dict[str, Any]) -> str:
+        return str((inputs or {}).get("job_id") or (inputs or {}).get("id") or "").strip()
+
+    def _tool_payload(self, engine: Any, message: str = "", added_job_id: str = "") -> Dict[str, Any]:
+        jobs = [job.snapshot() for job in engine.jobs()]
+        counts = {
+            "total": len(jobs),
+            "active": sum(1 for item in jobs if item.get("status") in {"downloading", "metadata", "queued", "waiting"}),
+            "paused": sum(1 for item in jobs if item.get("status") == "paused"),
+            "completed": sum(1 for item in jobs if item.get("completed")),
+            "error": sum(1 for item in jobs if item.get("status") == "error"),
+        }
+        if not message:
+            message = (
+                f"{counts['total']} torrent(s): {counts['active']} active, "
+                f"{counts['paused']} paused, {counts['completed']} completed."
+            )
+        data: Dict[str, Any] = {
+            "jobs": jobs,
+            "counts": counts,
+            "backend": engine.backend_info(),
+        }
+        if added_job_id:
+            data["added_job_id"] = added_job_id
+        return {"ok": True, "message": message, "data": data}
+
+    def run_tool(self, tool_id: str, inputs: Dict[str, Any]) -> Dict[str, Any]:
+        tool = str(tool_id or "").strip()
+        if tool not in {"torrent-manager", "downloads"}:
+            raise ValueError(f"Unknown Torrent tool: {tool_id}")
+        values = inputs if isinstance(inputs, dict) else {}
+        action = str(values.get("action") or "list").strip().lower()
+        try:
+            engine = self._engine()
+            engine.require_ready()
+        except Exception as exc:
+            raise ValueError(str(exc)) from exc
+        if action in {"list", "jobs", "refresh", "status"}:
+            return self._tool_payload(engine)
+        if action in {"add", "download", "start"}:
+            source = str(values.get("source") or "").strip()
+            if not source:
+                raise ValueError("Paste a magnet link or .torrent URL.")
+            title = str(values.get("title") or "").strip()
+            download_dir = str(
+                values.get("download_dir")
+                or values.get("destination_dir")
+                or values.get("folder")
+                or ""
+            ).strip()
+            incomplete, _complete = self._storage_dirs()
+            try:
+                job = engine.add_source(source, incomplete, title, destination_dir=download_dir or None)
+            except Exception as exc:
+                raise ValueError(str(exc)) from exc
+            location = f" → {job.save_path}" if job.custom_destination else ""
+            return self._tool_payload(engine, f"Added torrent: {job.title}{location}", job.job_id)
+        if action in {"pause"}:
+            job_id = self._tool_job_id(values)
+            if not job_id:
+                raise ValueError("Missing torrent job id.")
+            if not engine.pause(job_id):
+                raise ValueError(f"Could not pause torrent {job_id}.")
+            return self._tool_payload(engine, f"Paused torrent {job_id}.")
+        if action in {"resume", "unpause"}:
+            job_id = self._tool_job_id(values)
+            if not job_id:
+                raise ValueError("Missing torrent job id.")
+            if not engine.resume(job_id):
+                raise ValueError(f"Could not resume torrent {job_id}.")
+            return self._tool_payload(engine, f"Resumed torrent {job_id}.")
+        if action in {"stop", "remove", "cancel", "delete"}:
+            job_id = self._tool_job_id(values)
+            if not job_id:
+                raise ValueError("Missing torrent job id.")
+            from SYS import plugin_jobs
+
+            ok = plugin_jobs.cancel(job_id)
+            if not ok:
+                ok = engine.remove(job_id)
+            if not ok:
+                raise ValueError(f"Could not stop torrent {job_id}.")
+            return self._tool_payload(engine, f"Stopped torrent {job_id}.")
+        if action in {"clear_completed", "clear-completed"}:
+            count = engine.clear_completed()
+            return self._tool_payload(engine, f"Cleared {count} completed torrent record(s).")
+        raise ValueError(f"Unknown torrent action: {action}")
+
     def download(self, result: SearchResult, output_dir: Path) -> Optional[Path]:
         self._libtorrent_queued = False
         magnet = self._ensure_magnet(result)
-        if self._downloader_mode() != "libtorrent":
+        if self._downloader_mode() == "alldebrid":
             return None
         if not magnet:
             return None
         title = str(getattr(result, "title", "") or "torrent").strip() or "torrent"
         try:
-            from plugins.torrent.engine import get_engine
-
+            engine = self._engine()
             incomplete, complete = self._storage_dirs()
-            engine = get_engine()
-            engine.set_dirs(incomplete, complete)
-            engine.set_auto_resume(self._auto_resume())
             job = engine.add(magnet, incomplete, title)
         except Exception as exc:
-            log(f"[torrent] libtorrent unavailable. pip install libtorrent", file=sys.stderr)
+            log(f"[torrent] local engine unavailable: {exc}", file=sys.stderr)
             self._libtorrent_queued = True
             return None
         self._libtorrent_queued = True

@@ -1,2 +1,2 @@
-libtorrent; python_version < "3.14"
 1337x
+# Local torrent engine: bundled aria2c (plugins/torrent/bin) or PATH aria2c

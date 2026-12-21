@@ -7,7 +7,7 @@ from cmdlet._shared import display_and_persist_items
 
 CMDLET = Cmdlet(
     name=".torrent",
-    summary="List and control local libtorrent downloads",
+    summary="List and control local aria2 torrent downloads",
     usage=".torrent [-list] [-pause] [-resume] [-remove] [-id ID]",
     alias=["torrent-jobs"],
     arg=[
@@ -24,7 +24,7 @@ CMDLET = Cmdlet(
         ".torrent -remove -id 2",
     ],
     detail=[
-        "Requires Plugins / Torrent / Downloader = libtorrent.",
+        "Requires Plugins / Torrent / Downloader = aria2.",
         "Selecting a torrent search row queues a background download.",
     ],
 )

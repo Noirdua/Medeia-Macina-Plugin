@@ -508,7 +508,7 @@ def _formats_cache_key(
     cookiefile: Optional[str],
 ) -> str:
     _ = cookiefile
-    payload = f"{url}|{no_playlist}|{playlist_items}"
+    payload = f"{url}|{no_playlist}|{playlist_items}|sizes-v2"
     return hashlib.md5(payload.encode()).hexdigest()
 
 
@@ -551,12 +551,15 @@ def _annotate_formats(
         selector_cache[selector] = cached
         return cached
 
+    duration = info.get("duration") if isinstance(info, dict) else None
     out: List[Dict[str, Any]] = []
     for fmt in formats:
         if isinstance(fmt, dict):
             base_selector = _audio_variant_base_selector(fmt)
             if base_selector and not _selector_has_matches(base_selector):
                 fmt["_medios_selector_valid"] = False
+            if isinstance(duration, (int, float)) and duration > 0:
+                fmt["_medeia_duration"] = float(duration)
             out.append(fmt)
     return out
 
