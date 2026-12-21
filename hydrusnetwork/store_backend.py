@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextvars
+import json
 
 import fnmatch
 import re
@@ -1109,6 +1110,50 @@ class HydrusStoreOperations:
                     return out
                 return []
 
+            def _hydrus_json_get(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
+                headers = {
+                    "Hydrus-Client-API-Access-Key": str(self.API or ""),
+                    "Accept": "application/json",
+                }
+                url = f"{self.URL.rstrip('/')}{endpoint}"
+                client_h = get_shared_httpx_client(timeout=max(5.0, float(getattr(self._client, "timeout", 9.0) or 9.0)), verify_ssl=False)
+                try:
+                    resp = client_h.get(url, params=params, headers=headers, follow_redirects=True)
+                except Exception as exc:
+                    raise RuntimeError(f"Hydrus {endpoint} request failed: {exc}") from exc
+                if resp.status_code >= 400:
+                    message = ""
+                    try:
+                        body = resp.json()
+                        if isinstance(body, dict):
+                            message = str(body.get("error") or body.get("message") or "")
+                    except Exception:
+                        pass
+                    if not message:
+                        message = str(resp.text or "")[:300]
+                    raise RuntimeError(f"Hydrus {endpoint} returned HTTP {resp.status_code}: {message}")
+                try:
+                    payload = resp.json()
+                except Exception as exc:
+                    raise RuntimeError(f"Hydrus {endpoint} returned invalid JSON: {exc}") from exc
+                return payload if isinstance(payload, dict) else {}
+
+            def _search_files_json(
+                tags_list: Sequence[str],
+                *,
+                return_file_ids: bool = True,
+                return_hashes: bool = False,
+                return_file_count: bool = False,
+            ) -> dict[str, Any]:
+                params: dict[str, Any] = {
+                    "tags": json.dumps(list(tags_list or [])),
+                    "return_file_ids": "true" if return_file_ids else "false",
+                    "return_hashes": "true" if return_hashes else "false",
+                }
+                if return_file_count:
+                    params["return_file_count"] = "true"
+                return _hydrus_json_get("/get_files/search_files", params)
+
             def _extract_search_ids(payload: Any) -> tuple[list[int], list[str]]:
                 if not isinstance(payload, dict):
                     return [], []
@@ -1144,20 +1189,44 @@ class HydrusStoreOperations:
                 include_urls: bool = True,
                 include_mime: bool = True,
             ) -> list[dict[str, Any]]:
+                params: dict[str, Any] = {
+                    "include_duration": "false",
+                    "include_size": "true",
+                }
+                if file_ids:
+                    try:
+                        ids_clean = [int(item) for item in file_ids]
+                    except Exception:
+                        ids_clean = list(file_ids)
+                    params["file_ids"] = json.dumps(ids_clean)
+                elif hashes:
+                    params["hashes"] = json.dumps([str(item) for item in hashes])
+                else:
+                    return []
+                if include_tags:
+                    params["include_service_keys_to_tags"] = "true"
+                if include_urls:
+                    params["include_file_url"] = "true"
+                if include_mime:
+                    params["include_mime"] = "true"
                 try:
-                    payload = client.fetch_file_metadata(
-                        file_ids=file_ids,
-                        hashes=hashes,
-                        include_service_keys_to_tags=include_tags,
-                        include_file_url=include_urls,
-                        include_duration=False,
-                        include_size=True,
-                        include_mime=include_mime,
-                    )
+                    payload = _hydrus_json_get("/get_files/file_metadata", params)
                 except Exception as exc:
                     print(f"{self._log_prefix()} file metadata fetch failed: {exc}", file=sys.stderr)
-                    return []
-
+                    # Best-effort fallback to the shared client path.
+                    try:
+                        payload = client.fetch_file_metadata(
+                            file_ids=file_ids,
+                            hashes=hashes,
+                            include_service_keys_to_tags=include_tags,
+                            include_file_url=include_urls,
+                            include_duration=False,
+                            include_size=True,
+                            include_mime=include_mime,
+                        )
+                    except Exception as fallback_exc:
+                        print(f"{self._log_prefix()} file metadata fallback failed: {fallback_exc}", file=sys.stderr)
+                        return []
                 if not isinstance(payload, dict):
                     print(f"{self._log_prefix()} file metadata returned unexpected payload type: {type(payload).__name__}", file=sys.stderr)
                     return []
@@ -1735,8 +1804,8 @@ class HydrusStoreOperations:
                     payloads: list[Any] = []
                     try:
                         payloads.append(
-                            client.search_files(
-                                tags=title_predicates,
+                            _search_files_json(
+                                title_predicates,
                                 return_hashes=False,
                                 return_file_ids=True,
                             )
@@ -1750,8 +1819,8 @@ class HydrusStoreOperations:
                         if query_lower and query_lower != "*" and "*" not in query_lower:
                             if any(ch in query_lower for ch in (" ", "'", "-", "_")):
                                 payloads.append(
-                                    client.search_files(
-                                        tags=[f"title:{query_lower}*"],
+                                    _search_files_json(
+                                        [f"title:{query_lower}*"],
                                         return_hashes=False,
                                         return_file_ids=True,
                                     )
@@ -1761,8 +1830,8 @@ class HydrusStoreOperations:
 
                     try:
                         payloads.append(
-                            client.search_files(
-                                tags=freeform_predicates,
+                            _search_files_json(
+                                freeform_predicates,
                                 return_hashes=False,
                                 return_file_ids=True,
                             )
@@ -1782,14 +1851,16 @@ class HydrusStoreOperations:
                     if not tags:
                         return []
 
-                    search_result = client.search_files(
-                        tags=tags,
+                    search_result = _search_files_json(
+                        tags,
                         return_hashes=False,
-                        return_file_ids=True
+                        return_file_ids=True,
                     )
                     file_ids, _ = _extract_search_ids(search_result)
                     total_matches = len(file_ids)
                     hashes = []
+                    if not file_ids:
+                        print(f"{self._log_prefix()} search returned no ids for {query!r} tags={tags!r} payload={str(search_result)[:300]}", file=sys.stderr)
 
                 # Fast path: ext-only search. Avoid fetching metadata for an unbounded
                 # system:everything result set; fetch in chunks until we have enough.
@@ -1894,13 +1965,15 @@ class HydrusStoreOperations:
                     )
                 else:
                     metadata_list = []
+                if not metadata_list:
+                    print(f"{self._log_prefix()} no metadata for {query!r} (file_ids={len(file_ids)}, hashes={len(hashes)})", file=sys.stderr)
 
                 # If our free-text searches produce nothing (or nothing survived downstream filtering), fallback to scanning.
                 if (not metadata_list) and (query_lower
                                             != "*") and (":" not in query_lower):
                     try:
-                        search_result = client.search_files(
-                            tags=["system:everything"],
+                        search_result = _search_files_json(
+                            ["system:everything"],
                             return_hashes=False,
                             return_file_ids=True,
                         )
@@ -2045,6 +2118,8 @@ class HydrusStoreOperations:
                         continue
                 results = filtered
 
+            if not results:
+                print(f"{self._log_prefix()} search produced 0 rows for {query!r} (file_ids={len(file_ids)}, metadata={len(metadata_list) if isinstance(metadata_list, list) else 0})", file=sys.stderr)
             self._last_search_total = (
                 total_matches if total_matches is not None else len(results)
             )
