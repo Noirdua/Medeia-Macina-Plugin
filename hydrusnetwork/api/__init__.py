@@ -109,7 +109,7 @@ class HydrusRequestSpec:
     data: Any | None = None
     file_path: Path | None = None
     content_type: str | None = None
-    accept: str | None = "application/cbor"
+    accept: str | None = "application/json"
     pipeline_progress: Any | None = None
     transfer_label: str | None = None
 
@@ -533,9 +533,15 @@ class HydrusNetwork:
                 try:
                     payload = decode_cbor(body)
                 except Exception:
-                    payload = body
+                    try:
+                        payload = json.loads(body.decode("utf-8"))
+                    except Exception:
+                        payload = body
             else:
-                payload = body
+                try:
+                    payload = json.loads(body.decode("utf-8"))
+                except Exception:
+                    payload = body
 
         if status >= 400:
             message = ""
@@ -1206,7 +1212,41 @@ class HydrusNetwork:
             if formatted is not None:
                 query[key] = formatted
 
-        return self._get("/get_files/search_files", query=query)
+        try:
+            result = self._get("/get_files/search_files", query=query)
+        except HydrusRequestError:
+            raise
+        if isinstance(result, dict):
+            return result
+        # Fallback: some Hydrus/server combinations respond with an unexpected
+        # encoding (e.g. CBOR when cbor2 is absent). Retry explicitly as JSON.
+        headers = {"Accept": "application/json"}
+        if self._session_key:
+            headers["Hydrus-Client-API-Session-Key"] = self._session_key
+        elif self.access_key:
+            headers["Hydrus-Client-API-Access-Key"] = self.access_key
+        path = self._build_path("/get_files/search_files", query)
+        url = f"{self.scheme}://{self.hostname}:{self.port}{path}"
+        with HTTPClient(timeout=self.timeout, headers=headers, verify_ssl=False, retries=1, trust_env=False) as client:
+            response = client.request("GET", url, headers=headers, raise_for_status=False, log_http_errors=False)
+        if response.status_code >= 400:
+            message = ""
+            try:
+                body = response.json()
+                if isinstance(body, dict):
+                    message = str(body.get("error") or body.get("message") or "")
+            except Exception:
+                pass
+            if not message:
+                message = str(response.text or "")[:300]
+            raise HydrusRequestError(response.status_code, message or "Hydrus search failed", None)
+        try:
+            payload = response.json()
+        except Exception as exc:
+            raise HydrusRequestError(502, f"Could not decode Hydrus search response as JSON: {exc}", None) from exc
+        if not isinstance(payload, dict):
+            raise HydrusRequestError(502, f"Hydrus search returned unexpected JSON type: {type(payload).__name__}", payload)
+        return payload
 
     def fetch_file_metadata(
         self,
@@ -1315,7 +1355,7 @@ class HydrusCliOptions:
         cls: Type[HydrusCliOptionsT],
         namespace: Any
     ) -> HydrusCliOptionsT:
-        accept_header = namespace.accept or "application/cbor"
+        accept_header = namespace.accept or "application/json"
         body_bytes: bytes | None = None
         body_path: Path | None = None
         if namespace.body_file:

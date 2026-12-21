@@ -1154,10 +1154,14 @@ class HydrusStoreOperations:
                         include_size=True,
                         include_mime=include_mime,
                     )
-                except Exception:
+                except Exception as exc:
+                    print(f"{self._log_prefix()} file metadata fetch failed: {exc}", file=sys.stderr)
                     return []
 
-                metadata = payload.get("metadata", []) if isinstance(payload, dict) else []
+                if not isinstance(payload, dict):
+                    print(f"{self._log_prefix()} file metadata returned unexpected payload type: {type(payload).__name__}", file=sys.stderr)
+                    return []
+                metadata = payload.get("metadata", [])
                 return metadata if isinstance(metadata, list) else []
 
             def _iter_url_filtered_metadata(

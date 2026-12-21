@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextvars
+import sys
 import random
 import re
 import tempfile
@@ -216,11 +217,84 @@ class HydrusNetwork(Plugin):
             detail = f"Connected — Hydrus {hydrus_version}"
         else:
             detail = "Connected — API key verified."
+
+        # Verify that the key can actually search files. /verify_access_key alone
+        # succeeds even when the key is missing GET /get_files/search_files permission,
+        # which otherwise leads to empty results with no visible error.
+        search_detail = ""
+        try:
+            import json as _json
+
+            search_resp = client.get(
+                f"{base_url}/get_files/search_files",
+                params={
+                    "tags": _json.dumps(["system:everything"]),
+                    "return_hashes": "false",
+                    "return_file_ids": "true",
+                    "return_file_count": "true",
+                },
+                headers={
+                    "Hydrus-Client-API-Access-Key": key,
+                    "Accept": "application/json",
+                },
+                follow_redirects=True,
+            )
+            if search_resp.status_code in {401, 403}:
+                extra = _error_text(search_resp)
+                suffix = f" — {extra}" if extra else ""
+                return {
+                    "instance": name,
+                    "ok": False,
+                    "url": base_url,
+                    "detail": (
+                        f"API key verified, but file search is not permitted "
+                        f"(HTTP {search_resp.status_code}){suffix}. "
+                        "Enable GET /get_files/search_files for this Hydrus API key."
+                    ),
+                    "api_version": api_version,
+                    "hydrus_version": hydrus_version,
+                }
+            if search_resp.status_code >= 400:
+                extra = _error_text(search_resp)
+                suffix = f" — {extra}" if extra else ""
+                return {
+                    "instance": name,
+                    "ok": False,
+                    "url": base_url,
+                    "detail": f"API key verified, but file search failed (HTTP {search_resp.status_code}){suffix}",
+                    "api_version": api_version,
+                    "hydrus_version": hydrus_version,
+                }
+            try:
+                search_payload = search_resp.json()
+            except Exception:
+                search_payload = {}
+            file_count = None
+            if isinstance(search_payload, dict):
+                for count_key in ("file_count", "file_count_inclusive", "num_files"):
+                    if isinstance(search_payload.get(count_key), int):
+                        file_count = int(search_payload[count_key])
+                        break
+                if file_count is None and isinstance(search_payload.get("file_ids"), list):
+                    file_count = len(search_payload["file_ids"])
+            if isinstance(file_count, int):
+                search_detail = f"; search OK ({file_count} file{'s' if file_count != 1 else ''})"
+            else:
+                search_detail = "; search OK"
+        except Exception as exc:
+            return {
+                "instance": name,
+                "ok": False,
+                "url": base_url,
+                "detail": f"API key verified, but file search check failed: {exc}",
+                "api_version": api_version,
+                "hydrus_version": hydrus_version,
+            }
         return {
             "instance": name,
             "ok": True,
             "url": base_url,
-            "detail": detail,
+            "detail": detail + search_detail,
             "api_version": api_version,
             "hydrus_version": hydrus_version,
         }
@@ -429,13 +503,17 @@ class HydrusNetwork(Plugin):
             target_store = ""
         results: List[SearchResult] = []
         total_matches = 0
+        errors: List[str] = []
+        successful_backends = 0
         for store_name, backend in self.iter_backends(target_store or None):
             remaining = max_results - len(results)
             if remaining <= 0:
                 # Results are full, but keep counting other stores for the total.
                 try:
                     backend.search(query, limit=1)
-                except Exception:
+                except Exception as exc:
+                    print(f"[hydrusnetwork] search failed for {store_name}: {exc}", file=sys.stderr)
+                    errors.append(f"{store_name}: {exc}")
                     continue
                 backend_total = getattr(backend, "_last_search_total", None)
                 if isinstance(backend_total, (int, float)):
@@ -443,8 +521,11 @@ class HydrusNetwork(Plugin):
                 continue
             try:
                 rows = backend.search(query, limit=remaining) or []
-            except Exception:
+            except Exception as exc:
+                print(f"[hydrusnetwork] search failed for {store_name}: {exc}", file=sys.stderr)
+                errors.append(f"{store_name}: {exc}")
                 continue
+            successful_backends += 1
             backend_total = getattr(backend, "_last_search_total", None)
             if isinstance(backend_total, (int, float)):
                 total_matches += int(backend_total)
@@ -457,6 +538,8 @@ class HydrusNetwork(Plugin):
                 if converted is not None:
                     results.append(converted)
         self.last_search_total = max(total_matches, len(results))
+        if not results and errors and successful_backends == 0:
+            raise RuntimeError("Hydrus search failed: " + "; ".join(errors))
         return results
 
     def upload(self, file_path: str, **kwargs: Any) -> str:
