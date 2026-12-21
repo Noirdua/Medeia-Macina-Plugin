@@ -596,6 +596,9 @@ class ytdlp(TablePluginMixin, Plugin):
         {"dest": "cookies.txt", "suffixes": (".txt", ".cookies"), "needles": ("cookie",)},
     )
     SEARCH_QUERY_KEYS = ("search", "q")
+    # Download/clip options (format, type, clip, audio, item) do not apply to
+    # yt-dlp's search results screen; keep search inputs limited to the query.
+    SEARCH_QUERY_FIELD_KEYS = ()
     SUPPORTED_CMDLETS = frozenset({"download-file", "search-file"})
 
     QUERY_ARG_CHOICES = {
@@ -859,6 +862,140 @@ class ytdlp(TablePluginMixin, Plugin):
             formats = list_formats(url_str, **call_kwargs)
         return formats if isinstance(formats, list) else None
 
+    def _subtitle_language_picks(
+        self,
+        subtitles: Dict[str, Any],
+        automatic_captions: Dict[str, Any],
+    ) -> List[Tuple[str, str, Any]]:
+        def _rank(lang_key: str) -> Tuple[int, str]:
+            low = str(lang_key or "").strip().lower()
+            if low == "en":
+                return (0, low)
+            if low in {"en-us", "en-gb"}:
+                return (1, low)
+            if low.startswith("en-") or low.startswith("en_"):
+                return (2, low)
+            return (10, low)
+
+        def _is_english(lang_key: str) -> bool:
+            low = str(lang_key or "").strip().lower()
+            return low == "en" or low.startswith("en-") or low.startswith("en_")
+
+        manual = subtitles if isinstance(subtitles, dict) else {}
+        auto = automatic_captions if isinstance(automatic_captions, dict) else {}
+        manual_keys = sorted([k for k in manual.keys() if str(k or "").strip()], key=_rank)
+        auto_keys = sorted([k for k in auto.keys() if str(k or "").strip()], key=_rank)
+
+        picks: List[Tuple[str, str, Any]] = []
+        seen: set[Tuple[str, str]] = set()
+
+        def _add(kind: str, lang_key: str, entries: Any) -> None:
+            key = (kind, str(lang_key))
+            if key in seen or self._pick_subtitle_entry(entries) is None:
+                return
+            seen.add(key)
+            picks.append((kind, str(lang_key), entries))
+
+        # Manual subtitles are generally more accurate: include all manual
+        # languages, English first, then automatic CC English variants, then
+        # remaining manual languages.
+        for lang_key in [k for k in manual_keys if _is_english(k)]:
+            _add("manual", lang_key, manual.get(lang_key) or [])
+        for lang_key in [k for k in auto_keys if _is_english(k)][:4]:
+            _add("auto", lang_key, auto.get(lang_key) or [])
+        for lang_key in [k for k in manual_keys if not _is_english(k)][:12]:
+            _add("manual", lang_key, manual.get(lang_key) or [])
+        if not picks:
+            for lang_key in auto_keys[:1]:
+                _add("auto", lang_key, auto.get(lang_key) or [])
+        return picks
+
+    @staticmethod
+    def _pick_subtitle_entry(entries: Any) -> Optional[Tuple[str, Dict[str, Any]]]:
+        if not isinstance(entries, list):
+            return None
+        by_ext: Dict[str, Dict[str, Any]] = {}
+        for entry in entries:
+            if not isinstance(entry, dict) or not str(entry.get("url") or "").strip():
+                continue
+            ext = str(entry.get("ext") or "").strip().lower().lstrip(".")
+            if ext:
+                by_ext.setdefault(ext, entry)
+        for ext in ("vtt", "srt", "ttml", "ass", "ssa"):
+            if ext in by_ext:
+                return ext, by_ext[ext]
+        return None
+
+    def _download_subtitles_for_info(
+        self,
+        ydl: Any,
+        info: Dict[str, Any],
+        page_url: str,
+    ) -> List[Dict[str, Any]]:
+        import hashlib
+        import tempfile
+
+        subtitles = info.get("subtitles") if isinstance(info.get("subtitles"), dict) else {}
+        auto = info.get("automatic_captions") if isinstance(info.get("automatic_captions"), dict) else {}
+        picks = self._subtitle_language_picks(subtitles, auto)
+        if not picks:
+            return []
+        cache_dir = Path(tempfile.gettempdir()) / "medeia-mpv-subtitles"
+        try:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            return []
+        tracks: List[Dict[str, Any]] = []
+        for kind, lang_key, entries in picks:
+            picked = self._pick_subtitle_entry(entries)
+            if not picked:
+                continue
+            ext, entry = picked
+            lang = str(lang_key or "").strip()
+            lang_short = lang.split("-", 1)[0].lower() if lang else ""
+            digest = hashlib.sha1(f"{page_url}|{kind}|{lang}|{ext}".encode("utf-8", errors="ignore")).hexdigest()[:16]
+            target = cache_dir / f"{digest}-{kind}.{ext}"
+            try:
+                if not target.exists() or target.stat().st_size <= 0:
+                    response = ydl.urlopen(entry["url"])
+                    data = response.read()
+                    if not data:
+                        continue
+                    target.write_bytes(data)
+            except Exception as exc:
+                debug(f"[ytdlp] subtitle download failed lang={lang_key} kind={kind}: {type(exc).__name__}: {exc}")
+                continue
+            entry_name = str(entry.get("name") or "").strip()
+            code = str(lang or lang_key).strip()
+            code_low = code.lower()
+            base_low = code_low.split("-", 1)[0]
+            if not entry_name or entry_name.lower() in {code_low, base_low, str(lang_key).strip().lower()}:
+                if base_low == "en":
+                    if "orig" in code_low:
+                        entry_name = "English (original audio)"
+                    elif "us" in code_low:
+                        entry_name = "English (US)"
+                    elif "gb" in code_low:
+                        entry_name = "English (UK)"
+                    else:
+                        entry_name = "English"
+                else:
+                    entry_name = str(lang_key or code)
+            if kind == "auto":
+                title = f"{entry_name} (auto-generated CC)"
+            else:
+                title = f"{entry_name} (subtitles)"
+            tracks.append({
+                "path": str(target),
+                "lang": lang_short or lang_key,
+                "title": title,
+                "auto": kind == "auto",
+                "selected": False,
+            })
+        if tracks:
+            tracks[0]["selected"] = True
+        return tracks
+
     def resolve_playback_url(self, url: str, **kwargs: Any) -> Optional[Dict[str, Any]]:
         url_str = str(url or "").strip()
         if not url_str or not is_url_supported_by_ytdlp(url_str):
@@ -958,6 +1095,11 @@ class ytdlp(TablePluginMixin, Plugin):
                     merged = {str(k): str(v) for k, v in dict(http_headers or {}).items() if k and v}
                     if cookie_hdr:
                         merged["Cookie"] = cookie_hdr
+                    subtitle_tracks: List[Dict[str, Any]] = []
+                    try:
+                        subtitle_tracks = self._download_subtitles_for_info(ydl, info, url_str)
+                    except Exception as sub_exc:
+                        debug(f"[ytdlp] subtitle preparation failed: {type(sub_exc).__name__}: {sub_exc}")
                     holder[0] = {
                         "url": video_url,
                         "page_url": url_str,
@@ -967,6 +1109,7 @@ class ytdlp(TablePluginMixin, Plugin):
                         "video_only": video_only,
                         "audio_only": audio_only,
                         "height": info.get("height"),
+                        "subtitles": subtitle_tracks,
                     }
             except Exception as exc:
                 holder[1] = f"{type(exc).__name__}: {exc}"

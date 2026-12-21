@@ -568,6 +568,147 @@ class Matrix(TablePluginMixin, Plugin):
                 return True
         return False
 
+    def _probe_matrix_instance(
+        self,
+        name: str,
+        homeserver: str,
+        access_token: str,
+        *,
+        timeout: float = 8.0,
+    ) -> Dict[str, Any]:
+        base = _normalize_homeserver(homeserver)
+        if not base:
+            return {"instance": name, "ok": False, "detail": "Matrix homeserver is missing."}
+        if not str(access_token or "").strip():
+            return {"instance": name, "ok": False, "detail": "Matrix access token is missing."}
+        headers = {"Authorization": f"Bearer {access_token}"}
+        try:
+            versions = get_page_session().get(
+                f"{base}/_matrix/client/versions",
+                timeout=timeout,
+            )
+            if versions.status_code != 200:
+                return {
+                    "instance": name,
+                    "ok": False,
+                    "detail": f"Homeserver returned HTTP {versions.status_code}.",
+                }
+            whoami = get_page_session().get(
+                f"{base}/_matrix/client/v3/account/whoami",
+                headers=headers,
+                timeout=timeout,
+            )
+            if whoami.status_code != 200:
+                detail = f"Authentication failed (HTTP {whoami.status_code})."
+                try:
+                    err = (whoami.json() or {})
+                    if isinstance(err, dict) and err.get("error"):
+                        detail = f"Authentication failed: {err.get('error')}"
+                except Exception:
+                    pass
+                return {"instance": name, "ok": False, "detail": detail}
+            data = whoami.json() or {}
+            user_id = str(data.get("user_id") or "").strip()
+            rooms_detail = ""
+            try:
+                joined = get_page_session().get(
+                    f"{base}/_matrix/client/v3/joined_rooms",
+                    headers=headers,
+                    timeout=timeout,
+                )
+                if joined.status_code == 200:
+                    count = len((joined.json() or {}).get("joined_rooms") or [])
+                    rooms_detail = f", {count} joined rooms"
+            except Exception:
+                pass
+            who = user_id or "Matrix user"
+            return {
+                "instance": name,
+                "ok": True,
+                "detail": f"Connected as {who}{rooms_detail}.",
+                "user_id": user_id,
+                "homeserver": base,
+            }
+        except Exception as exc:
+            return {
+                "instance": name,
+                "ok": False,
+                "detail": f"Matrix connection failed: {exc}",
+            }
+
+    def test_connection(
+        self,
+        *,
+        instance: Optional[str] = None,
+        values: Optional[Dict[str, Any]] = None,
+        timeout: float = 8.0,
+    ) -> Dict[str, Any]:
+        configured = self.plugin_instance_configs()
+        values_map = {}
+        if isinstance(values, dict):
+            values_map = {str(k or "").strip().lower(): v for k, v in values.items()}
+        values_homeserver = str(values_map.get("homeserver") or "").strip()
+        values_token = str(values_map.get("access_token") or "").strip()
+        wanted = str(instance or "").strip()
+
+        def merge_cfg(base_cfg: Dict[str, Any]) -> Tuple[str, str]:
+            cfg = base_cfg if isinstance(base_cfg, dict) else {}
+            homeserver = values_homeserver or str(cfg.get("homeserver") or "").strip()
+            token = values_token or str(cfg.get("access_token") or "").strip()
+            return homeserver, token
+
+        targets: List[Tuple[str, Dict[str, Any]]] = []
+        if wanted:
+            existing_key = next(
+                (name for name in configured if str(name).lower() == wanted.lower()),
+                None,
+            )
+            target_name = existing_key or wanted
+            targets.append((target_name, configured.get(existing_key or target_name) or {}))
+        else:
+            targets = [(str(name), cfg) for name, cfg in configured.items()]
+            if not targets and (values_homeserver or values_token):
+                targets = [("default", {})]
+
+        if not targets:
+            return {
+                "ok": False,
+                "plugin": "matrix",
+                "status": "missing",
+                "detail": "No Matrix instances are configured.",
+                "instances": [],
+            }
+
+        results: List[Dict[str, Any]] = []
+        for name, cfg in targets:
+            homeserver, token = merge_cfg(cfg)
+            results.append(
+                self._probe_matrix_instance(
+                    name,
+                    homeserver,
+                    token,
+                    timeout=timeout,
+                )
+            )
+        ok = all(bool(item.get("ok")) for item in results)
+        if len(results) == 1:
+            detail = str(results[0].get("detail") or "")
+        elif ok:
+            detail = f"All {len(results)} Matrix instances connected."
+        else:
+            detail = "; ".join(
+                f"{item.get('instance')}: {item.get('detail')}"
+                for item in results
+                if not item.get("ok")
+            )
+        return {
+            "ok": ok,
+            "plugin": "matrix",
+            "status": "ok" if ok else "error",
+            "detail": detail,
+            "instances": results,
+        }
+
     def status_summary(self) -> Dict[str, Any]:
         instances = self.plugin_instance_configs()
         ready: List[str] = []

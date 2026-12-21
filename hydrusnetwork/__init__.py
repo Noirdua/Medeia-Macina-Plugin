@@ -323,48 +323,68 @@ class HydrusNetwork(Plugin):
         }
 
     def extract_query_arguments(self, query: str) -> Tuple[str, Dict[str, Any]]:
+        import re
+
         from SYS.utils import split_instance_names
 
         query_text = str(query or "").strip()
         if not query_text:
             return "", {}
 
-        leftover: List[str] = []
-        instances: List[str] = []
+        # Split only on top-level commas so predicate values keep their spaces
+        # and commas between clauses remain intact for the search parser.
+        segments: List[str] = []
         current: List[str] = []
         depth = 0
+        quote = ""
         for ch in query_text:
+            if quote:
+                current.append(ch)
+                if ch == quote:
+                    quote = ""
+                continue
+            if ch in {"'", '"'}:
+                quote = ch
+                current.append(ch)
+                continue
             if ch == "[":
                 depth += 1
                 current.append(ch)
-            elif ch == "]":
+                continue
+            if ch == "]":
                 depth = max(0, depth - 1)
                 current.append(ch)
-            elif depth == 0 and ch in {",", " ", "\t"}:
-                if current:
-                    leftover.append("".join(current))
-                    current = []
-            else:
-                current.append(ch)
-        if current:
-            leftover.append("".join(current))
-
-        kept: List[str] = []
-        for token in leftover:
-            if not token:
                 continue
-            sep_index = token.find(":")
-            if sep_index < 0:
-                sep_index = token.find("=")
-            if sep_index > 0:
-                key = token[:sep_index].strip().lower()
-                value = token[sep_index + 1 :].strip()
-                if key in {"instance", "store"} and value:
-                    instances.extend(split_instance_names(value))
-                    continue
-            kept.append(token)
+            if ch == "," and depth == 0:
+                segments.append("".join(current).strip())
+                current = []
+                continue
+            current.append(ch)
+        if current or segments:
+            segments.append("".join(current).strip())
 
-        text = " ".join(kept).strip()
+        instances: List[str] = []
+        kept_segments: List[str] = []
+        instance_token_re = re.compile(r"^(instance|store)\s*[:=]\s*(.+)$", re.IGNORECASE)
+        for segment in segments:
+            if not segment:
+                continue
+            direct_match = instance_token_re.match(segment)
+            if direct_match:
+                instances.extend(split_instance_names(direct_match.group(2).strip()))
+                continue
+            kept_tokens: List[str] = []
+            for token in segment.split():
+                token_match = instance_token_re.match(token)
+                if token_match:
+                    instances.extend(split_instance_names(token_match.group(2).strip()))
+                    continue
+                kept_tokens.append(token)
+            cleaned = " ".join(kept_tokens).strip()
+            if cleaned:
+                kept_segments.append(cleaned)
+
+        text = ", ".join(kept_segments).strip()
         filters: Dict[str, Any] = {}
         if instances:
             names = split_instance_names(",".join(instances))

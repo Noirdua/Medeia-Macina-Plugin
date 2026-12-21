@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import posixpath
+import shlex
 import stat
 import tempfile
 from pathlib import Path
@@ -51,13 +52,22 @@ class SCP(Plugin):
     PLUGIN_VERSION = "1.0.0"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "SSH file transfer over SCP and SFTP (not FTP)."
+    MULTI_INSTANCE = True
     PLUGIN_ALIASES = ("sftp", "ssh")
     URL = ("scp://", "sftp://")
-    SUPPORTED_CMDLETS = frozenset({"add-file", "download-file", "search-file"})
+    SUPPORTED_CMDLETS = frozenset({"add-file", "download-file", "search-file", "delete-file"})
 
     @property
     def label(self) -> str:
         return "SCP"
+
+    def api_profile(self) -> Dict[str, Any]:
+        return {
+            "select": "item",
+            "tags": False,
+            "urls": False,
+            "delete": False,
+        }
 
     @property
     def preserve_order(self) -> bool:
@@ -183,6 +193,103 @@ class SCP(Plugin):
     def validate(self) -> bool:
         settings = self._resolve_settings()
         return bool(settings.get("host") and settings.get("username"))
+
+    def test_connection(
+        self,
+        *,
+        instance: Optional[str] = None,
+        values: Optional[Dict[str, Any]] = None,
+        timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        try:
+            settings = self._resolve_settings(instance_name=instance)
+        except Exception:
+            settings = self._settings_from_config({})
+        if isinstance(values, dict):
+            vmap = {str(k or "").strip().lower(): v for k, v in values.items()}
+            if str(vmap.get("host") or "").strip():
+                settings["host"] = str(vmap.get("host") or "").strip()
+            if "port" in vmap and str(vmap.get("port") or "").strip():
+                settings["port"] = coerce_int(vmap.get("port"), settings.get("port") or 22)
+            if str(vmap.get("username") or "").strip():
+                settings["username"] = str(vmap.get("username") or "").strip()
+            if str(vmap.get("password") or "").strip():
+                settings["password"] = str(vmap.get("password") or "").strip()
+            if str(vmap.get("key_path") or "").strip():
+                settings["key_path"] = str(vmap.get("key_path") or "").strip()
+            if str(vmap.get("base_path") or "").strip():
+                settings["base_path"] = self._normalize_remote_path(vmap.get("base_path"), default=str(settings.get("base_path") or "/"))
+            if "timeout" in vmap and str(vmap.get("timeout") or "").strip():
+                settings["timeout"] = max(1, coerce_int(vmap.get("timeout"), settings.get("timeout") or 20))
+            if "allow_agent" in vmap:
+                settings["allow_agent"] = coerce_bool(vmap.get("allow_agent"), bool(settings.get("allow_agent")))
+            if "look_for_keys" in vmap:
+                settings["look_for_keys"] = coerce_bool(vmap.get("look_for_keys"), bool(settings.get("look_for_keys")))
+        host = str(settings.get("host") or "").strip()
+        username = str(settings.get("username") or "").strip()
+        if not host or not username:
+            return {
+                "ok": False,
+                "plugin": "scp",
+                "status": "invalid",
+                "detail": "Set the SCP host and username before testing.",
+            }
+        connect_timeout = max(1, int(timeout if timeout is not None else (settings.get("timeout") or 20)))
+        ssh = None
+        sftp = None
+        try:
+            ssh = connect_ssh(
+                host,
+                int(settings.get("port") or 22),
+                username,
+                str(settings.get("password") or ""),
+                str(settings.get("key_path") or ""),
+                connect_timeout,
+                bool(settings.get("allow_agent")),
+                bool(settings.get("look_for_keys")),
+                overrides=settings,
+            )
+            base_path = str(settings.get("base_path") or "/")
+            transport_detail = "SFTP available"
+            is_dir = False
+            try:
+                sftp = self._open_sftp(ssh)
+            except Exception as exc:
+                if not self._is_sftp_negotiation_error(exc):
+                    raise
+                status_code, _out, _err = run_ssh_command(ssh, f"test -d {base_path}", connect_timeout)
+                is_dir = status_code == 0
+                transport_detail = "SFTP unavailable; using SSH command fallback"
+            else:
+                try:
+                    attrs = sftp.stat(base_path)
+                    is_dir = stat.S_ISDIR(getattr(attrs, "st_mode", 0))
+                except Exception:
+                    is_dir = False
+            detail = f" and confirmed {base_path}" if is_dir else f" (base path {base_path} not confirmed)"
+            key_path = str(settings.get("key_path") or "").strip()
+            auth_mode = f"key {key_path}" if key_path else "password/agent auth"
+            return {
+                "ok": True,
+                "plugin": "scp",
+                "status": "ok",
+                "instance": settings.get("instance") or instance or "",
+                "host": host,
+                "detail": f"Connected to SCP {host}:{settings.get('port')} as {username} via {auth_mode}. {transport_detail}{detail}.",
+                "transport": transport_detail,
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "plugin": "scp",
+                "status": "error",
+                "instance": settings.get("instance") or instance or "",
+                "host": host,
+                "detail": f"SCP connection failed: {exc}",
+            }
+        finally:
+            self._close_client(sftp)
+            self._close_client(ssh)
 
     def config_helper_text(self) -> str:
         return "Test the SSH/SCP connection before searching. You can also generate an RSA key pair from here."
@@ -633,7 +740,15 @@ class SCP(Plugin):
                     pass
 
             try:
-                scp_client.put(str(local_path), remote_path=remote_path, progress=_scp_progress)
+                try:
+                    scp_client.put(
+                        str(local_path),
+                        remote_path=remote_path,
+                        progress=_scp_progress,
+                    )
+                except TypeError:
+                    # scp >= 0.15 removed the progress callback from SCPClient.put().
+                    scp_client.put(str(local_path), remote_path=remote_path)
             finally:
                 if progress is not None:
                     try:
@@ -670,6 +785,75 @@ class SCP(Plugin):
             self._close_client(ssh)
 
         return self._upload_result(remote_path, settings=settings, local_path=local_path, kwargs=kwargs)
+
+    def delete_file(self, remote_path_or_url: str, **kwargs: Any) -> bool:
+        """Delete a remote SCP/SFTP file (accepts a scp:// URL or remote path)."""
+        path_text = str(remote_path_or_url or "").strip()
+        if not path_text:
+            return False
+        requested_instance = str(kwargs.get("instance") or kwargs.get("store") or "").strip() or None
+        try:
+            settings = self._resolve_settings(
+                instance_name=requested_instance,
+                require_explicit=bool(requested_instance),
+            )
+        except Exception:
+            settings = self._settings_from_config({})
+        if not settings.get("host") or not settings.get("username"):
+            return False
+        if path_text.startswith(("scp://", "sftp://")):
+            try:
+                connection = self._connection_settings_for_url(
+                    path_text,
+                    instance_name=requested_instance,
+                )
+            except Exception:
+                return False
+            remote_path = str(connection.get("path") or "").strip()
+            settings = connection
+        else:
+            remote_path = self._normalize_remote_path(
+                path_text,
+                default=str(settings.get("base_path") or "/"),
+            )
+        if not remote_path or remote_path == "/":
+            return False
+        ssh = None
+        sftp = None
+        try:
+            ssh = connect_ssh(
+                str(settings.get("host") or ""),
+                int(settings.get("port") or 22),
+                str(settings.get("username") or ""),
+                str(settings.get("password") or ""),
+                str(settings.get("key_path") or ""),
+                max(1, int(settings.get("timeout") or self._timeout)),
+                bool(settings.get("allow_agent")),
+                bool(settings.get("look_for_keys")),
+                overrides=settings,
+            )
+            sftp_error: Optional[Exception] = None
+            try:
+                sftp = self._open_sftp(ssh)
+                sftp.remove(remote_path)
+                return True
+            except Exception as exc:
+                sftp_error = exc
+            if sftp_error is not None and sftp is None:
+                if not self._is_sftp_negotiation_error(sftp_error):
+                    return False
+                status_code, _out, _err = run_ssh_command(
+                    ssh,
+                    f"rm -- {shlex.quote(remote_path)}",
+                    max(1, int(settings.get("timeout") or self._timeout)),
+                )
+                return status_code == 0
+            return False
+        except Exception:
+            return False
+        finally:
+            self._close_client(sftp)
+            self._close_client(ssh)
 
     def _upload_result(
         self,
@@ -928,5 +1112,82 @@ class SCP(Plugin):
     def _ensure_directory(self, sftp: Any, remote_path: str, *, base_path: str) -> None:
         ensure_directory(sftp, remote_path, base_path=base_path)
 
+    def item_detail_fields(self, item: Any) -> List[Dict[str, Any]]:
+        try:
+            metadata = self._item_metadata(item)
+        except Exception:
+            return []
+        if not isinstance(metadata, dict) or metadata.get("is_dir"):
+            return []
+        fields: List[Dict[str, Any]] = []
+        host = str(metadata.get("host") or "").strip()
+        remote_path = str(
+            metadata.get("scp_path")
+            or metadata.get("selection_path")
+            or metadata.get("path")
+            or ""
+        ).strip()
+        directory = str(metadata.get("directory") or metadata.get("detail") or metadata.get("scp_directory") or "").strip()
+        modified = str(metadata.get("modified") or "").strip()
+        scp_url = str(metadata.get("scp_url") or metadata.get("selection_url") or "").strip()
+        if host:
+            fields.append({"label": "Host", "value": host, "after": "Instance"})
+        if remote_path:
+            fields.append({"label": "Remote Path", "value": remote_path, "after": "Path"})
+        if directory:
+            fields.append({"label": "Directory", "value": directory, "after": "Path"})
+        if modified:
+            fields.append({"label": "Modified", "value": modified, "after": "Path"})
+        if scp_url:
+            fields.append({"label": "SCP URL", "value": scp_url, "after": "Ext"})
+        return fields
+
     def _item_metadata(self, item: Any, *, pipe_obj: Any = None) -> Dict[str, Any]:
-        return item_metadata(item, pipe_obj=pipe_obj, base_path=self._base_path, default_host=self._host, default_port=self._port)
+        metadata = item_metadata(
+            item,
+            pipe_obj=pipe_obj,
+            base_path=self._base_path,
+            default_host=self._host,
+            default_port=self._port,
+        )
+        try:
+            if not isinstance(metadata, dict):
+                return metadata
+            if not metadata.get("is_dir"):
+                remote_path = str(
+                    metadata.get("scp_path")
+                    or metadata.get("selection_path")
+                    or metadata.get("path")
+                    or ""
+                ).strip()
+                host = str(metadata.get("host") or "").strip()
+                directory = str(metadata.get("directory") or metadata.get("detail") or "").strip()
+                modified = str(metadata.get("modified") or "").strip()
+                scp_url = str(metadata.get("scp_url") or metadata.get("selection_url") or "").strip()
+                extras: List[Dict[str, Any]] = []
+                if host:
+                    extras.append({"label": "Host", "value": host, "after": "Instance"})
+                if remote_path:
+                    extras.append({"label": "Remote Path", "value": remote_path, "after": "Path"})
+                if directory:
+                    extras.append({"label": "Directory", "value": directory, "after": "Path"})
+                if modified:
+                    extras.append({"label": "Modified", "value": modified, "after": "Path"})
+                if scp_url:
+                    extras.append({"label": "SCP URL", "value": scp_url, "after": "Ext"})
+                if extras:
+                    existing = metadata.get("_detail_extras")
+                    if isinstance(existing, list):
+                        existing_labels = {
+                            str(item.get("label") or "").strip().lower()
+                            for item in existing
+                            if isinstance(item, dict)
+                        }
+                        for extra in extras:
+                            if str(extra.get("label") or "").strip().lower() not in existing_labels:
+                                existing.append(extra)
+                    else:
+                        metadata["_detail_extras"] = extras
+        except Exception:
+            pass
+        return metadata

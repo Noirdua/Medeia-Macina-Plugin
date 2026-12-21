@@ -21,6 +21,8 @@ _TELEGRAM_DEFAULT_TIMESTAMP_STEM_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+_PENDING_PHONE_LOGIN: Dict[str, Dict[str, Any]] = {}
+
 
 def _maybe_strip_telegram_timestamped_default_filename(
     *,
@@ -135,6 +137,7 @@ class Telegram(Plugin):
     PLUGIN_VERSION = "1.0.0"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Telegram file search and download."
+    PLUGIN_AUTH_KIND = "telegram"
     URL = ("t.me", "telegram.me")
     SUPPORTED_CMDLETS = frozenset({"download-file"})
 
@@ -384,6 +387,7 @@ class Telegram(Plugin):
         return [
             app_root / "Log" / "medeia_macina" / "telegram",
             plugin_parent / "Log" / "medeia_macina" / "telegram",
+            app_root / "telegram",
             plugin_parent / "telegram",
         ]
 
@@ -720,6 +724,342 @@ class Telegram(Plugin):
         # Consider the provider "available" when configured.
         # Authentication/session creation is handled on first use.
         return True
+
+    def session_status(self) -> Dict[str, Any]:
+        self._migrate_legacy_session_if_needed()
+        has_session = False
+        authorized = False
+        try:
+            has_session = bool(self._has_session())
+        except Exception:
+            has_session = False
+        if has_session:
+            try:
+                authorized = bool(self._session_is_authorized())
+            except Exception:
+                authorized = False
+        pending = _PENDING_PHONE_LOGIN.get("default") or {}
+        has_credentials = False
+        try:
+            self._credentials()
+            has_credentials = True
+        except Exception:
+            has_credentials = False
+        try:
+            session_file = str(self._session_file_path())
+            session_dir = str(self._session_base_path().parent)
+        except Exception:
+            session_file = ""
+            session_dir = ""
+        return {
+            "authorized": authorized,
+            "has_session": has_session,
+            "has_credentials": has_credentials,
+            "session_file": session_file,
+            "session_dir": session_dir,
+            "pending_phone": str(pending.get("phone") or ""),
+            "delivery": str(pending.get("delivery") or ""),
+        }
+
+    def logout_session(self) -> Dict[str, Any]:
+        self._migrate_legacy_session_if_needed()
+        _PENDING_PHONE_LOGIN.pop("default", None)
+        try:
+            base = self._session_base_path()
+            for suffix in (
+                ".session",
+                ".session-journal",
+                ".session-wal",
+                ".session-shm",
+            ):
+                path = Path(str(base) + suffix)
+                try:
+                    if path.is_file():
+                        path.unlink()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        status = self.session_status()
+        status.update({
+            "ok": True,
+            "status": "logged_out",
+            "detail": "Telegram session removed.",
+        })
+        return status
+
+    def start_phone_login(self, phone: str, force_sms: bool = False) -> Dict[str, Any]:
+        phone_text = str(phone or "").strip()
+        if not phone_text:
+            raise Exception("Enter the Telegram phone number in international format.")
+        try:
+            from telethon import TelegramClient
+        except Exception as exc:
+            raise Exception(f"Telethon not available: {exc}")
+        app_id, api_hash = self._credentials()
+        session_base = self._session_base_path()
+        try:
+            session_base.parent.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+
+        async def _send_async() -> Dict[str, Any]:
+            client = self._new_client(
+                session_base=session_base,
+                app_id=app_id,
+                api_hash=api_hash,
+                receive_updates=True,
+            )
+            try:
+                await client.connect()
+                sent = await client.send_code_request(
+                    phone_text, force_sms=bool(force_sms)
+                )
+                return {
+                    "phone_code_hash": str(getattr(sent, "phone_code_hash", "") or ""),
+                    "delivery": type(getattr(sent, "type", None)).__name__,
+                }
+            finally:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+
+        info = self._run_async_blocking(_send_async())
+        phone_code_hash = str((info or {}).get("phone_code_hash") or "")
+        if not phone_code_hash:
+            raise Exception("Telegram did not return a login code reference.")
+        delivery = str((info or {}).get("delivery") or "")
+        _PENDING_PHONE_LOGIN["default"] = {
+            "phone": phone_text,
+            "phone_code_hash": phone_code_hash,
+            "delivery": delivery,
+            "started": time.time(),
+        }
+        return {
+            "ok": True,
+            "status": "code_sent",
+            "phone": phone_text,
+            "delivery": delivery,
+            "detail": f"Login code requested for {phone_text}" + (f" via {delivery}." if delivery else "."),
+        }
+
+    def verify_phone_login(self, code: str, password: str = "") -> Dict[str, Any]:
+        code_text = str(code or "").strip()
+        if not code_text:
+            raise Exception("Enter the Telegram login code.")
+        pending = _PENDING_PHONE_LOGIN.get("default")
+        if not pending or not pending.get("phone") or not pending.get("phone_code_hash"):
+            raise Exception("Request a login code first.")
+        try:
+            from telethon import TelegramClient
+            from telethon.errors import SessionPasswordNeededError
+        except Exception as exc:
+            raise Exception(f"Telethon not available: {exc}")
+        app_id, api_hash = self._credentials()
+        session_base = self._session_base_path()
+        phone_text = str(pending.get("phone") or "")
+        phone_code_hash = str(pending.get("phone_code_hash") or "")
+        password_text = str(password or "")
+
+        async def _verify_async() -> Dict[str, Any]:
+            client = self._new_client(
+                session_base=session_base,
+                app_id=app_id,
+                api_hash=api_hash,
+                receive_updates=True,
+            )
+            try:
+                await client.connect()
+                try:
+                    await client.sign_in(
+                        phone=phone_text,
+                        code=code_text,
+                        phone_code_hash=phone_code_hash,
+                    )
+                except SessionPasswordNeededError:
+                    if not password_text:
+                        raise Exception("This account has two-factor authentication enabled. Enter the password.")
+                    await client.sign_in(password=password_text)
+                authorized = bool(await client.is_user_authorized())
+                user_payload: Dict[str, Any] = {}
+                if authorized:
+                    try:
+                        me = await client.get_me()
+                        user_payload = {
+                            "id": getattr(me, "id", None),
+                            "username": getattr(me, "username", None) or "",
+                            "first_name": getattr(me, "first_name", None) or "",
+                            "phone": getattr(me, "phone", None) or "",
+                        }
+                    except Exception:
+                        pass
+                return {"authorized": authorized, "user": user_payload}
+            finally:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+
+        result = self._run_async_blocking(_verify_async())
+        if not bool((result or {}).get("authorized")):
+            raise Exception("Telegram verification did not authorize the session.")
+        _PENDING_PHONE_LOGIN.pop("default", None)
+        status = self.session_status()
+        status.update({
+            "ok": True,
+            "status": "authorized",
+            "authorized": True,
+            "detail": "Telegram session verified and saved.",
+            "user": (result or {}).get("user") or {},
+        })
+        return status
+
+    def login_with_bot_token(self, bot_token: str = "") -> Dict[str, Any]:
+        token = str(bot_token or self._bot_token or "").strip()
+        if not token:
+            raise Exception("Enter a Telegram bot token first.")
+        ok = self._ensure_session_with_bot_token(token)
+        if not ok:
+            raise Exception(str(self._last_login_error or "Telegram bot login failed."))
+        self._bot_token = token
+        status = self.session_status()
+        status.update({
+            "ok": True,
+            "status": "authorized",
+            "authorized": True,
+            "detail": "Telegram bot session verified and saved.",
+        })
+        return status
+
+    def test_connection(
+        self,
+        *,
+        instance: Optional[str] = None,
+        values: Optional[Dict[str, Any]] = None,
+        timeout: float = 15.0,
+    ) -> Dict[str, Any]:
+        _ = instance, timeout
+        if isinstance(values, dict):
+            values_map = {str(k or "").strip().lower(): v for k, v in values.items()}
+            app_id_value = str(values_map.get("app_id") or "").strip()
+            api_hash_value = str(values_map.get("api_hash") or "").strip()
+            bot_token_value = str(values_map.get("bot_token") or "").strip()
+            if app_id_value:
+                self._app_id = app_id_value
+            if api_hash_value:
+                self._api_hash = api_hash_value
+            if bot_token_value:
+                self._bot_token = bot_token_value
+        try:
+            from telethon import TelegramClient
+        except Exception as exc:
+            return {
+                "ok": False,
+                "plugin": "telegram",
+                "status": "invalid",
+                "detail": f"Telethon is not available: {exc}",
+            }
+        try:
+            app_id, api_hash = self._credentials()
+        except Exception as exc:
+            return {
+                "ok": False,
+                "plugin": "telegram",
+                "status": "invalid",
+                "detail": f"Telegram credentials are incomplete: {exc}",
+            }
+        self._migrate_legacy_session_if_needed()
+        session_base = self._session_base_path()
+        if not self._has_session():
+            bot_token = str(self._bot_token or "").strip()
+            if bot_token:
+                if self._ensure_session_with_bot_token(bot_token):
+                    pass
+                else:
+                    return {
+                        "ok": False,
+                        "plugin": "telegram",
+                        "status": "error",
+                        "detail": f"Telegram bot login failed: {self._last_login_error or 'unknown error'}",
+                    }
+            else:
+                return {
+                    "ok": False,
+                    "plugin": "telegram",
+                    "status": "unverified",
+                    "detail": "Telegram credentials are configured, but no session exists. Use Session verification to log in.",
+                    "authorized": False,
+                    "has_session": False,
+                }
+
+        async def _probe_async() -> Dict[str, Any]:
+            client = self._new_client(
+                session_base=session_base,
+                app_id=app_id,
+                api_hash=api_hash,
+                receive_updates=False,
+            )
+            try:
+                await client.connect()
+                authorized = bool(await client.is_user_authorized())
+                if not authorized:
+                    return {"authorized": False}
+                me = await client.get_me()
+                return {
+                    "authorized": True,
+                    "user": {
+                        "id": getattr(me, "id", None),
+                        "username": getattr(me, "username", None) or "",
+                        "first_name": getattr(me, "first_name", None) or "",
+                        "last_name": getattr(me, "last_name", None) or "",
+                        "phone": getattr(me, "phone", None) or "",
+                    },
+                }
+            finally:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
+
+        try:
+            probe = self._run_async_blocking(_probe_async())
+        except Exception as exc:
+            return {
+                "ok": False,
+                "plugin": "telegram",
+                "status": "error",
+                "detail": f"Telegram connection test failed: {exc}",
+            }
+        if not bool((probe or {}).get("authorized")):
+            return {
+                "ok": False,
+                "plugin": "telegram",
+                "status": "unauthenticated",
+                "detail": "Telegram credentials are configured, but the session is not authorized. Verify the session in Plugin Settings.",
+                "authorized": False,
+                "has_session": True,
+            }
+        user = (probe or {}).get("user") or {}
+        username = str(user.get("username") or "").strip()
+        display_name = " ".join(
+            part for part in (str(user.get("first_name") or "").strip(), str(user.get("last_name") or "").strip()) if part
+        )
+        if username:
+            who = f"@{username}"
+        elif display_name:
+            who = display_name
+        else:
+            who = "your Telegram account"
+        return {
+            "ok": True,
+            "plugin": "telegram",
+            "status": "ok",
+            "detail": f"Telegram session verified and connected as {who}.",
+            "authorized": True,
+            "has_session": True,
+            "user": user,
+        }
 
     def ensure_session(self, *, prompt: bool = False) -> bool:
         """Ensure a Telethon session exists.
@@ -1063,9 +1403,9 @@ class Telegram(Plugin):
         self._run_async_blocking(_send_async())
 
     def _session_base_path(self) -> Path:
-        # Store session alongside cookies.txt at repo root.
-        # Telethon uses this as base name and writes "<base>.session".
-        return self._app_root() / "telegram"
+        # Keep the Telegram session inside the plugin folder so plugin
+        # credentials do not live in the root directory.
+        return Path(__file__).resolve().parent / "telegram"
 
     def _credentials(self) -> Tuple[int, str]:
         raw_app_id = self._app_id

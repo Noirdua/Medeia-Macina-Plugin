@@ -856,6 +856,32 @@ def _load_resolved_playback(
     _append_helper_log(
         f"[ytdlp-resolve] loadfile ok={ok} flag={flag} ytdl=no title={title} start={opts.get('start', '-')}"
     )
+    subtitles = payload.get("subtitles") if isinstance(payload.get("subtitles"), list) else []
+    if ok and not append and subtitles:
+        added = 0
+        for sub in subtitles:
+            if not isinstance(sub, dict):
+                continue
+            sub_path = str(sub.get("path") or "").strip()
+            if not sub_path or not Path(sub_path).is_file():
+                continue
+            flags = "select" if (sub.get("selected") or added == 0) else "auto"
+            title = str(sub.get("title") or "").strip()
+            lang = str(sub.get("lang") or "").strip()
+            cmd = ["sub-add", sub_path, flags]
+            if title:
+                cmd.append(title)
+            if lang:
+                cmd.append(lang)
+            sent = _helper_send(cmd, "ytdlp-sub-add")
+            _append_helper_log(
+                f"[ytdlp-resolve] sub-add ok={sent} lang={lang} title={title} flags={flags}"
+            )
+            if sent:
+                added += 1
+        if added:
+            _helper_send(["set_property", "sub-visibility", "yes"], "sub-visibility")
+            _helper_send(["set_property", "sub-ass-override", "strip"], "sub-ass-override")
     return ok
 
 

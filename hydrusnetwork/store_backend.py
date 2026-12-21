@@ -117,6 +117,30 @@ def _build_structured_search_tags(query: Any) -> list[str]:
     return tags
 
 
+def _expand_title_substring_tags(tags: Sequence[str]) -> list[str]:
+    """Turn plain title:predicates into case-insensitive substring wildcards.
+
+    ``title:baby britain`` should match any title containing that phrase, not
+    only an exact tag. Explicit wildcard predicates are left unchanged.
+    """
+    expanded: list[str] = []
+    for raw in tags or []:
+        tag = str(raw or "").strip()
+        if not tag:
+            continue
+        lowered = tag.lower()
+        negated = lowered.startswith("-")
+        body = lowered[1:].strip() if negated else lowered
+        ns, sep, value = body.partition(":")
+        value = value.strip()
+        if sep and ns.strip() == "title" and value and "*" not in value and "?" not in value:
+            pattern = f"title:*{value}*"
+            expanded.append(f"-{pattern}" if negated else pattern)
+        else:
+            expanded.append(tag)
+    return expanded
+
+
 def _hydrus_wildcard_predicate(pred: str) -> str:
     text = str(pred or "").strip().lower()
     if ":" not in text:
@@ -125,9 +149,14 @@ def _hydrus_wildcard_predicate(pred: str) -> str:
     ns, val = ns.strip(), val.strip()
     if not ns:
         return text
-    if val in {"", "*"} or val.startswith("*"):
+    if val in {"", "*"}:
         return f"{ns}:*"
-    prefix = val.split("*", 1)[0].strip()
+    if "*" in val:
+        # Preserve user/auto wildcard patterns on both sides; Hydrus supports
+        # wildcard matching for title/tag values and client-side globs still
+        # enforce the exact pattern.
+        return f"{ns}:{val}"
+    prefix = val.strip()
     if not prefix:
         return f"{ns}:*"
     token = prefix.split()[0]
@@ -1656,7 +1685,7 @@ class HydrusStoreOperations:
             title_predicates: list[str] = []
             freeform_predicates: list[str] = []
 
-            structured_tags = _build_structured_search_tags(query)
+            structured_tags = _expand_title_substring_tags(_build_structured_search_tags(query))
 
             if query.strip() == "*":
                 if ext_only and ext_filter and ext_filter in _EXT_TO_HYDRUS_FILETYPE:
@@ -1935,8 +1964,22 @@ class HydrusStoreOperations:
 
                 if exclude_terms and _text_hits_excludes(title, all_tags, exclude_terms):
                     continue
-                if wildcard_globs and not _tags_match_globs(all_tags, wildcard_globs):
-                    continue
+                if wildcard_globs:
+                    title_globs = [
+                        glob for glob in wildcard_globs
+                        if str(glob).lstrip("-").lower().startswith("title:")
+                    ]
+                    other_globs = [glob for glob in wildcard_globs if glob not in title_globs]
+                    if other_globs and not _tags_match_globs(all_tags, other_globs):
+                        continue
+                    if title_globs:
+                        title_value = str(title or "").lower()
+                        def _title_glob_matches(glob: str) -> bool:
+                            raw = str(glob or "").lstrip("-")
+                            pattern = raw.split(":", 1)[1] if ":" in raw else raw
+                            return fnmatch.fnmatchcase(title_value, pattern.lower())
+                        if not all(_title_glob_matches(glob) for glob in title_globs):
+                            continue
                 if has_namespace:
                     results.append(
                         {

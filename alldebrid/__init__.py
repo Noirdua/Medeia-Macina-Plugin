@@ -829,6 +829,58 @@ class AllDebrid(TablePluginMixin, Plugin):
     def validate(self) -> bool:
         return bool(_get_debrid_api_key(self.config or {}))
 
+    def test_connection(
+        self,
+        *,
+        instance: Optional[str] = None,
+        values: Optional[Dict[str, Any]] = None,
+        timeout: float = 10.0,
+    ) -> Dict[str, Any]:
+        _ = instance
+        values_map = {}
+        if isinstance(values, dict):
+            values_map = {str(k or "").strip().lower(): v for k, v in values.items()}
+        api_key = str(values_map.get("api_key") or "").strip()
+        if not api_key:
+            api_key = str(_get_debrid_api_key(self.config or {}) or "").strip()
+        if not api_key:
+            return {
+                "ok": False,
+                "plugin": "alldebrid",
+                "status": "invalid",
+                "detail": "AllDebrid API key is missing. Add it in Plugin settings.",
+            }
+        try:
+            from plugins.alldebrid.api import AllDebridClient
+
+            client = AllDebridClient(api_key)
+            info = client.get_user_info()
+            user = info.get("user") if isinstance(info, dict) else {}
+            user = user if isinstance(user, dict) else {}
+            username = str(user.get("username") or "").strip()
+            email = str(user.get("email") or "").strip()
+            premium = bool(user.get("isPremium"))
+            who = username or email or "your AllDebrid account"
+            plan = "premium" if premium else "free"
+            detail = f"AllDebrid connected as {who} ({plan})."
+            return {
+                "ok": True,
+                "plugin": "alldebrid",
+                "status": "ok",
+                "detail": detail,
+                "username": username,
+                "email": email,
+                "is_premium": premium,
+                "is_subscribed": bool(user.get("isSubscribed")),
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "plugin": "alldebrid",
+                "status": "error",
+                "detail": f"AllDebrid connection failed: {exc}",
+            }
+
     def tool_extra(self, tool_id: str) -> Dict[str, Any]:
         if str(tool_id or "").strip() == "link-unlock":
             try:

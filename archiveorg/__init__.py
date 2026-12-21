@@ -280,6 +280,89 @@ class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
     def validate(self) -> bool:
         return True
 
+    def test_connection(
+        self,
+        *,
+        instance: Optional[str] = None,
+        values: Optional[Dict[str, Any]] = None,
+        timeout: float = 10.0,
+    ) -> Dict[str, Any]:
+        _ = instance
+        conf = dict(plugin_config_entry(self.config or {}) or {})
+        if isinstance(values, dict):
+            vmap = {str(k or "").strip().lower(): v for k, v in values.items()}
+            if str(vmap.get("email") or "").strip():
+                conf["email"] = str(vmap.get("email") or "").strip()
+            if str(vmap.get("password") or "").strip():
+                conf["password"] = str(vmap.get("password") or "").strip()
+        email = str(conf.get("email") or conf.get("username") or conf.get("user") or "").strip()
+        password = str(conf.get("password") or "").strip()
+        if bool(email) != bool(password):
+            return {
+                "ok": False,
+                "plugin": "archiveorg",
+                "status": "invalid",
+                "detail": "Set both Archive.org email and password for login, or leave both blank for public access.",
+            }
+        try:
+            session = _create_archive_session()
+            response = session.get("https://archive.org/metadata/nasa", timeout=timeout)
+            if response.status_code != 200:
+                return {
+                    "ok": False,
+                    "plugin": "archiveorg",
+                    "status": "error",
+                    "detail": f"Archive.org returned HTTP {response.status_code}.",
+                }
+            try:
+                payload = response.json()
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+        except Exception as exc:
+            return {
+                "ok": False,
+                "plugin": "archiveorg",
+                "status": "error",
+                "detail": f"Archive.org connection failed: {exc}",
+            }
+        if email and password:
+            try:
+                logged = self._archive_login(email, password)
+                try:
+                    logged_ok = bool(self._archive_logged_in(logged))
+                except Exception:
+                    logged_ok = True
+                if not logged_ok:
+                    raise RuntimeError("login cookie was not accepted")
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "plugin": "archiveorg",
+                    "status": "error",
+                    "detail": f"Archive.org reachable, but login failed: {exc}",
+                    "reachable": True,
+                    "authenticated": False,
+                }
+            return {
+                "ok": True,
+                "plugin": "archiveorg",
+                "status": "ok",
+                "detail": f"Archive.org reachable and signed in as {email}.",
+                "reachable": True,
+                "authenticated": True,
+                "email": email,
+            }
+        return {
+            "ok": True,
+            "plugin": "archiveorg",
+            "status": "ok",
+            "detail": "Archive.org reachable (public access; no login configured).",
+            "reachable": True,
+            "authenticated": False,
+        }
+
     def search(
         self,
         query: str,
