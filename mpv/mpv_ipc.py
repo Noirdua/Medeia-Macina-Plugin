@@ -908,18 +908,20 @@ class MPV:
             (portable_config_dir / "script-opts").mkdir(parents=True, exist_ok=True)
         except Exception:
             pass
-
-        # Ensure uosc.conf is available at the location uosc expects.
         try:
-            # Source uosc.conf is located within the bundled scripts.
-            src_uosc_conf = portable_config_dir / "scripts" / "uosc" / "uosc.conf"
-            dst_uosc_conf = portable_config_dir / "script-opts" / "uosc.conf"
-            if src_uosc_conf.exists():
-                # Only seed a default config if the user doesn't already have one.
-                if not dst_uosc_conf.exists():
-                    dst_uosc_conf.write_bytes(src_uosc_conf.read_bytes())
+            from plugins.mpv.subtitle_config import sync_subtitle_lua_options
+
+            sync_subtitle_lua_options()
         except Exception:
             pass
+
+        uosc_font_dir = None
+        try:
+            from plugins.mpv.uosc_support import prepare_uosc_runtime
+
+            uosc_font_dir = prepare_uosc_runtime(portable_config_dir)
+        except Exception:
+            uosc_font_dir = None
 
         mpv_exe = resolve_mpv_executable() or "mpv"
         cmd: List[str] = [
@@ -933,25 +935,28 @@ class MPV:
             "--force-window=yes",
             "--keep-open=yes",
         ]
+        if uosc_font_dir is not None:
+            font_dir_text = str(uosc_font_dir)
+            cmd.append(f"--osd-fonts-dir={font_dir_text}")
+            cmd.append(f"--sub-fonts-dir={font_dir_text}")
 
         # uosc and other scripts are expected to be auto-loaded from portable_config/scripts.
-        # If --load-scripts=yes is set (standard), mpv will already pick up the loader shim
-        # at scripts/uosc.lua. We only add a manual --script fallback if that file is missing.
+        # Support both the new flat layout (scripts/uosc/main.lua) and the legacy
+        # nested layout with a scripts/uosc.lua loader shim.
         try:
-            uosc_entry = portable_config_dir / "scripts" / "uosc.lua"
-            if not uosc_entry.exists() and self.lua_script_path:
+            uosc_candidates = [
+                portable_config_dir / "scripts" / "uosc.lua",
+                portable_config_dir / "scripts" / "uosc" / "main.lua",
+                portable_config_dir / "scripts" / "uosc" / "scripts" / "uosc" / "main.lua",
+            ]
+            if not any(entry.exists() for entry in uosc_candidates) and self.lua_script_path:
                 lua_dir = Path(self.lua_script_path).resolve().parent
-                # Check different possible source locations for uosc core.
-                uosc_paths = [
-                    portable_config_dir / "scripts" / "uosc" / "scripts" / "uosc" / "main.lua",
-                    lua_dir / "uosc" / "scripts" / "uosc" / "main.lua"
-                ]
-                for p in uosc_paths:
-                    if p.exists():
-                        cmd.append(f"--script={str(p)}")
-                        break
+                uosc_candidates.extend([
+                    lua_dir / "uosc" / "main.lua",
+                    lua_dir / "uosc" / "scripts" / "uosc" / "main.lua",
+                ])
         except Exception:
-            pass
+            uosc_candidates = []
 
         # Always load the bundled Lua script at startup.
         if self.lua_script_path and os.path.exists(self.lua_script_path):

@@ -1741,6 +1741,17 @@ def _queue_items(
 
     # Just verify cookies are configured, don't try to set via IPC
     _ensure_ytdl_cookies(config)
+    try:
+        from plugins.mpv.subtitle_config import sync_subtitle_lua_options
+
+        sync_subtitle_lua_options(config)
+        _send_ipc_command(
+            {"command": ["script-message", "medeia-reload-subtitle-options"], "request_id": 197},
+            silent=True,
+            wait=False,
+        )
+    except Exception:
+        pass
 
     hydrus_header = _build_hydrus_header(config or {})
     ytdl_opts = _build_ytdl_options(config, hydrus_header)

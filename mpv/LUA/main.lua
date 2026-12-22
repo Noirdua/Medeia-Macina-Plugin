@@ -440,11 +440,24 @@ local function ensure_uosc_loaded()
     end
 
     local entry = nil
-    pcall(function()
-        entry = mp.find_config_file('scripts/uosc.lua')
-    end)
+    local uosc_candidates = {
+        'scripts/uosc/main.lua',
+        'scripts/uosc/scripts/uosc/main.lua',
+        'scripts/uosc.lua',
+    }
+    for _, candidate in ipairs(uosc_candidates) do
+        pcall(function()
+            local found = mp.find_config_file(candidate)
+            if found and found ~= '' then
+                entry = found
+            end
+        end)
+        if entry and entry ~= '' then
+            break
+        end
+    end
     if not entry or entry == '' then
-        _lua_log('uosc entry not found at scripts/uosc.lua under config-dir')
+        _lua_log('uosc entry not found under scripts/uosc (new or legacy layout)')
         return false
     end
 
@@ -618,13 +631,207 @@ opts = {
     oneshot_timeout = 180,
     -- Video output fallback: "auto" (use mpv.conf), "quality" (gpu-next) or
     -- "compat" (gpu). Toggle at runtime with Alt+V or script-message medeia-vo-cycle.
-    vo_mode = "auto"
+    vo_mode = "auto",
+    -- Subtitle appearance (empty leaves the mpv default untouched)
+    sub_font = "",
+    sub_font_size = "",
+    sub_color = "",
+    sub_outline_color = "",
+    sub_back_color = "",
+    sub_outline_size = "",
+    sub_shadow_offset = "",
+    sub_margin_x = "",
+    sub_margin_y = "",
+    sub_align_x = "",
+    sub_align_y = "",
+    sub_bold = "",
+    sub_italic = "",
+    sub_scale = "",
+    sub_spacing = "",
+    sub_blur = "",
+    sub_ass_override = "",
 }
 
 -- Read script options from script-opts/medeia.conf when available
 pcall(function()
     local mpopts = require('mp.options')
     mpopts.read_options(opts, 'medeia')
+end)
+
+-- Subtitle appearance settings (script-opts/medeia.conf: sub_font, sub_color, ...)
+local SUBTITLE_OPTION_PROPS = {
+    { opt = 'sub_font', prop = 'sub-font', kind = 'text' },
+    { opt = 'sub_font_size', prop = 'sub-font-size', kind = 'number' },
+    { opt = 'sub_color', prop = 'sub-color', kind = 'color' },
+    { opt = 'sub_outline_color', prop = 'sub-outline-color', kind = 'color' },
+    { opt = 'sub_back_color', prop = 'sub-back-color', kind = 'color' },
+    { opt = 'sub_outline_size', prop = 'sub-outline-size', kind = 'number' },
+    { opt = 'sub_shadow_offset', prop = 'sub-shadow-offset', kind = 'number' },
+    { opt = 'sub_margin_x', prop = 'sub-margin-x', kind = 'number' },
+    { opt = 'sub_margin_y', prop = 'sub-margin-y', kind = 'number' },
+    { opt = 'sub_align_x', prop = 'sub-align-x', kind = 'text' },
+    { opt = 'sub_align_y', prop = 'sub-align-y', kind = 'text' },
+    { opt = 'sub_bold', prop = 'sub-bold', kind = 'bool' },
+    { opt = 'sub_italic', prop = 'sub-italic', kind = 'bool' },
+    { opt = 'sub_scale', prop = 'sub-scale', kind = 'number' },
+    { opt = 'sub_spacing', prop = 'sub-spacing', kind = 'number' },
+    { opt = 'sub_blur', prop = 'sub-blur', kind = 'number' },
+    { opt = 'sub_ass_override', prop = 'sub-ass-override', kind = 'text' },
+}
+
+local function _normalize_subtitle_color(value)
+    local text = tostring(value or '')
+    if text:sub(1, 1) ~= '#' and (#text == 6 or #text == 8) and text:match('^[0-9a-fA-F]+$') then
+        return '#' .. text
+    end
+    return text
+end
+
+local function _apply_subtitle_options()
+    for _, entry in ipairs(SUBTITLE_OPTION_PROPS) do
+        local raw = opts[entry.opt]
+        if raw ~= nil then
+            local text = trim(tostring(raw))
+            if text ~= '' then
+                local value = text
+                if entry.kind == 'bool' then
+                    value = text:lower()
+                    if value == '1' or value == 'true' or value == 'yes' or value == 'on' then
+                        value = 'yes'
+                    else
+                        value = 'no'
+                    end
+                elseif entry.kind == 'number' then
+                    local num = tonumber(text)
+                    if num ~= nil then
+                        value = num
+                    else
+                        value = nil
+                    end
+                elseif entry.kind == 'color' then
+                    value = _normalize_subtitle_color(text)
+                end
+                if value ~= nil then
+                    pcall(mp.set_property, entry.prop, value)
+                end
+            end
+        end
+    end
+end
+
+local function _reload_subtitle_options()
+    pcall(function()
+        local mpopts = require('mp.options')
+        mpopts.read_options(opts, 'medeia')
+    end)
+    _apply_subtitle_options()
+end
+
+local function _medeia_conf_path()
+    local path = ''
+    pcall(function()
+        path = tostring(mp.command_native({ 'expand-path', '~~/script-opts/medeia.conf' }) or '')
+    end)
+    return path
+end
+
+local function _persist_subtitle_option(key, value)
+    local path = _medeia_conf_path()
+    if path == '' then return end
+    local lines = {}
+    local f = io.open(path, 'r')
+    if f then
+        for line in f:lines() do
+            lines[#lines + 1] = line
+        end
+        f:close()
+    end
+    local text = trim(tostring(value or ''))
+    local pattern = '^%s*' .. key .. '%s*='
+    local replaced = false
+    for i = 1, #lines do
+        if lines[i]:match(pattern) then
+            if text ~= '' then
+                lines[i] = key .. '=' .. text
+            else
+                table.remove(lines, i)
+            end
+            replaced = true
+            break
+        end
+    end
+    if not replaced and text ~= '' then
+        lines[#lines + 1] = key .. '=' .. text
+    end
+    local out = io.open(path, 'w')
+    if out then
+        out:write(table.concat(lines, '\n') .. '\n')
+        out:close()
+    end
+end
+
+local function _set_subtitle_option(key, value)
+    local text = trim(tostring(value or ''))
+    if key == 'sub_color' or key == 'sub_outline_color' or key == 'sub_back_color' then
+        text = _normalize_subtitle_color(text)
+    elseif key == 'sub_bold' or key == 'sub_italic' then
+        text = (text ~= '' and text:lower() ~= 'false' and text ~= '0' and text:lower() ~= 'off') and 'yes' or 'no'
+    end
+    opts[key] = text
+    _persist_subtitle_option(key, text)
+    _apply_subtitle_options()
+    mp.osd_message('Subtitle ' .. key .. ' = ' .. (text ~= '' and text or 'default'), 2)
+end
+
+local function _reset_subtitle_options()
+    for _, entry in ipairs(SUBTITLE_OPTION_PROPS) do
+        opts[entry.opt] = ''
+        _persist_subtitle_option(entry.opt, '')
+    end
+    _apply_subtitle_options()
+    mp.osd_message('Subtitle style reset to mpv defaults', 2)
+end
+
+local _pending_subtitle_option = nil
+
+local function _open_subtitle_prompt(key, label)
+    _pending_subtitle_option = key
+    local menu_data = {
+        type = 'medeia_subtitle_prompt',
+        title = 'Subtitle ' .. tostring(label or key),
+        search_style = 'palette',
+        search_debounce = 'submit',
+        on_search = 'callback',
+        callback = { mp.get_script_name(), 'medeia-subtitle-prompt-event' },
+        footnote = 'Type a value and press Enter. Leave empty for mpv default.',
+        items = {},
+    }
+    M._open_uosc_menu(menu_data, 'subtitle-prompt:' .. tostring(key or ''))
+end
+
+mp.register_script_message('medeia-subtitle-set', function(key, value)
+    _set_subtitle_option(key, value)
+end)
+mp.register_script_message('medeia-subtitle-prompt', function(key, label)
+    _open_subtitle_prompt(key, label)
+end)
+mp.register_script_message('medeia-subtitle-reset', function()
+    _reset_subtitle_options()
+end)
+mp.register_script_message('medeia-subtitle-prompt-event', function(json)
+    local ok, event = pcall(utils.parse_json, json)
+    local key = _pending_subtitle_option
+    if not ok or type(event) ~= 'table' or not key then return end
+    if event.type ~= 'search' and event.type ~= 'submit' then return end
+    _set_subtitle_option(key, event.query or '')
+    _pending_subtitle_option = nil
+    M._close_uosc_menu_and_sync('medeia_subtitle_prompt', 'subtitle-prompt-submit')
+end)
+
+_apply_subtitle_options()
+mp.register_script_message('medeia-reload-subtitle-options', _reload_subtitle_options)
+mp.register_event('file-loaded', function()
+    _apply_subtitle_options()
 end)
 
 local function find_file_upwards(start_dir, relative_path, max_levels)
@@ -7527,8 +7734,161 @@ function M.show_menu()
     end
     _lua_log('[MENU] current target: ' .. tostring(target))
 
+    local function subtitle_set_value(key, value)
+        return { 'script-message-to', mp.get_script_name(), 'medeia-subtitle-set', key, tostring(value or '') }
+    end
+
+    local function subtitle_prompt_value(key, label)
+        return { 'script-message-to', mp.get_script_name(), 'medeia-subtitle-prompt', key, label }
+    end
+
+    local function subtitle_active(key, value)
+        local wanted = trim(tostring(value or '')):lower()
+        local current = trim(tostring(opts[key] or '')):lower()
+        if key == 'sub_bold' or key == 'sub_italic' then
+            local on = current == 'yes' or current == 'true' or current == '1' or current == 'on'
+            return (wanted == 'yes') == on
+        end
+        return current == wanted
+    end
+
+    local function subtitle_choice(title, key, value)
+        return { title = title, value = subtitle_set_value(key, value), active = subtitle_active(key, value) }
+    end
+
+    local subtitle_appearance_items = {
+        {
+            title = 'Font',
+            hint = trim(tostring(opts.sub_font or '')) ~= '' and tostring(opts.sub_font) or 'mpv default',
+            items = {
+                subtitle_choice('mpv default', 'sub_font', ''),
+                subtitle_choice('Arial', 'sub_font', 'Arial'),
+                subtitle_choice('Segoe UI', 'sub_font', 'Segoe UI'),
+                subtitle_choice('Noto Sans', 'sub_font', 'Noto Sans'),
+                subtitle_choice('DejaVu Sans', 'sub_font', 'DejaVu Sans'),
+                subtitle_choice('Liberation Sans', 'sub_font', 'Liberation Sans'),
+                { title = 'Custom…', hint = 'Type a font family', value = subtitle_prompt_value('sub_font', 'font family') },
+            },
+        },
+        {
+            title = 'Font size',
+            hint = trim(tostring(opts.sub_font_size or '')) ~= '' and tostring(opts.sub_font_size) or 'mpv default',
+            items = {
+                subtitle_choice('mpv default', 'sub_font_size', ''),
+                subtitle_choice('28', 'sub_font_size', '28'),
+                subtitle_choice('32', 'sub_font_size', '32'),
+                subtitle_choice('36', 'sub_font_size', '36'),
+                subtitle_choice('40', 'sub_font_size', '40'),
+                subtitle_choice('44', 'sub_font_size', '44'),
+                subtitle_choice('48', 'sub_font_size', '48'),
+                subtitle_choice('56', 'sub_font_size', '56'),
+                subtitle_choice('64', 'sub_font_size', '64'),
+                subtitle_choice('72', 'sub_font_size', '72'),
+                { title = 'Custom…', hint = 'Type a size', value = subtitle_prompt_value('sub_font_size', 'font size') },
+            },
+        },
+        {
+            title = 'Text color',
+            hint = trim(tostring(opts.sub_color or '')) ~= '' and tostring(opts.sub_color) or 'mpv default',
+            items = {
+                subtitle_choice('mpv default', 'sub_color', ''),
+                subtitle_choice('White (#FFFFFF)', 'sub_color', '#FFFFFF'),
+                subtitle_choice('Yellow (#FFFF00)', 'sub_color', '#FFFF00'),
+                subtitle_choice('Cyan (#00FFFF)', 'sub_color', '#00FFFF'),
+                subtitle_choice('Green (#00FF00)', 'sub_color', '#00FF00'),
+                subtitle_choice('Orange (#FFA500)', 'sub_color', '#FFA500'),
+                subtitle_choice('Pink (#FFC0CB)', 'sub_color', '#FFC0CB'),
+                { title = 'Custom…', hint = 'Type a color (#RRGGBB)', value = subtitle_prompt_value('sub_color', 'text color') },
+            },
+        },
+        {
+            title = 'Outline color',
+            hint = trim(tostring(opts.sub_outline_color or '')) ~= '' and tostring(opts.sub_outline_color) or 'mpv default',
+            items = {
+                subtitle_choice('mpv default', 'sub_outline_color', ''),
+                subtitle_choice('Black (#000000)', 'sub_outline_color', '#000000'),
+                subtitle_choice('White (#FFFFFF)', 'sub_outline_color', '#FFFFFF'),
+                subtitle_choice('Yellow (#FFFF00)', 'sub_outline_color', '#FFFF00'),
+                { title = 'Custom…', hint = 'Type a color (#RRGGBB)', value = subtitle_prompt_value('sub_outline_color', 'outline color') },
+            },
+        },
+        {
+            title = 'Outline size',
+            hint = trim(tostring(opts.sub_outline_size or '')) ~= '' and tostring(opts.sub_outline_size) or 'mpv default',
+            items = {
+                subtitle_choice('mpv default', 'sub_outline_size', ''),
+                subtitle_choice('0', 'sub_outline_size', '0'),
+                subtitle_choice('1', 'sub_outline_size', '1'),
+                subtitle_choice('2', 'sub_outline_size', '2'),
+                subtitle_choice('2.5', 'sub_outline_size', '2.5'),
+                subtitle_choice('3', 'sub_outline_size', '3'),
+                subtitle_choice('4', 'sub_outline_size', '4'),
+                { title = 'Custom…', hint = 'Type a size', value = subtitle_prompt_value('sub_outline_size', 'outline size') },
+            },
+        },
+        {
+            title = 'Bold',
+            hint = subtitle_active('sub_bold', 'yes') and 'on' or 'off',
+            items = {
+                subtitle_choice('Off', 'sub_bold', 'no'),
+                subtitle_choice('On', 'sub_bold', 'yes'),
+            },
+        },
+        {
+            title = 'Italic',
+            hint = subtitle_active('sub_italic', 'yes') and 'on' or 'off',
+            items = {
+                subtitle_choice('Off', 'sub_italic', 'no'),
+                subtitle_choice('On', 'sub_italic', 'yes'),
+            },
+        },
+        {
+            title = 'Scale',
+            hint = trim(tostring(opts.sub_scale or '')) ~= '' and tostring(opts.sub_scale) or 'mpv default',
+            items = {
+                subtitle_choice('mpv default', 'sub_scale', ''),
+                subtitle_choice('0.8', 'sub_scale', '0.8'),
+                subtitle_choice('0.9', 'sub_scale', '0.9'),
+                subtitle_choice('1.0', 'sub_scale', '1.0'),
+                subtitle_choice('1.1', 'sub_scale', '1.1'),
+                subtitle_choice('1.25', 'sub_scale', '1.25'),
+                subtitle_choice('1.5', 'sub_scale', '1.5'),
+                { title = 'Custom…', hint = 'Type a scale multiplier', value = subtitle_prompt_value('sub_scale', 'scale') },
+            },
+        },
+        {
+            title = 'Vertical margin',
+            hint = trim(tostring(opts.sub_margin_y or '')) ~= '' and tostring(opts.sub_margin_y) or 'mpv default',
+            items = {
+                subtitle_choice('mpv default', 'sub_margin_y', ''),
+                subtitle_choice('10', 'sub_margin_y', '10'),
+                subtitle_choice('20', 'sub_margin_y', '20'),
+                subtitle_choice('30', 'sub_margin_y', '30'),
+                subtitle_choice('40', 'sub_margin_y', '40'),
+                subtitle_choice('50', 'sub_margin_y', '50'),
+                subtitle_choice('60', 'sub_margin_y', '60'),
+                { title = 'Custom…', hint = 'Type a margin in pixels', value = subtitle_prompt_value('sub_margin_y', 'vertical margin') },
+            },
+        },
+        {
+            title = 'Vertical alignment',
+            hint = trim(tostring(opts.sub_align_y or '')) ~= '' and tostring(opts.sub_align_y) or 'mpv default',
+            items = {
+                subtitle_choice('mpv default', 'sub_align_y', ''),
+                subtitle_choice('Bottom', 'sub_align_y', 'bottom'),
+                subtitle_choice('Center', 'sub_align_y', 'center'),
+                subtitle_choice('Top', 'sub_align_y', 'top'),
+            },
+        },
+        {
+            title = 'Reset subtitle style',
+            hint = 'Restore mpv defaults',
+            value = { 'script-message-to', mp.get_script_name(), 'medeia-subtitle-reset' },
+        },
+    }
+
     -- Build menu items
-    -- Note: UOSC expects command strings, not arrays
+    -- Note: UOSC expects command strings or command arrays in values
     local items = {
         { title = "Load URL", value = "script-message medios-load-url" },
         { title = "Get Metadata", value = "script-binding medios-info", hint = "Ctrl+i" },
@@ -7544,6 +7904,49 @@ function M.show_menu()
         table.insert(items, { title = "Change Format", value = "script-message medios-change-format-current" })
     end
 
+    table.insert(items, { separator = true })
+    table.insert(items, {
+        title = "Subtitles",
+        hint = "Tracks and appearance",
+        items = {
+            { title = "Subtitle appearance", hint = "Font, size, colors, style", items = subtitle_appearance_items },
+            { title = "Subtitle tracks", value = "script-binding uosc/subtitles" },
+            { title = "Load subtitles", value = "script-binding uosc/load-subtitles" },
+            { title = "Download subtitles", value = "script-binding uosc/download-subtitles" },
+        },
+    })
+    table.insert(items, {
+        title = "Audio & Video",
+        items = {
+            { title = "Audio tracks", value = "script-binding uosc/audio" },
+            { title = "Audio devices", value = "script-binding uosc/audio-device" },
+            { title = "Video tracks", value = "script-binding uosc/video" },
+            { title = "Stream quality", value = "script-binding uosc/stream-quality" },
+        },
+    })
+    table.insert(items, {
+        title = "Playback",
+        items = {
+            { title = "Playlist", value = "script-binding uosc/items" },
+            { title = "Chapters", value = "script-binding uosc/chapters" },
+            { title = "Editions", value = "script-binding uosc/editions" },
+            { title = "Next", hint = "playlist or file", value = "script-binding uosc/next" },
+            { title = "Previous", hint = "playlist or file", value = "script-binding uosc/prev" },
+            { title = "Open file", value = "script-binding uosc/open-file" },
+        },
+    })
+    table.insert(items, {
+        title = "Utils",
+        items = {
+            { title = "Take screenshot", value = { 'script-message-to', mp.get_script_name(), 'medios-cmd-exec', utils.format_json({ cmd = 'screenshot' }) } },
+            { title = "Key bindings", value = "script-binding uosc/keybinds" },
+            { title = "Open config folder", value = "script-binding uosc/open-config-directory" },
+            { title = "Update uosc", hint = "Medeia custom controls are preserved", value = "script-binding uosc/update" },
+        },
+    })
+    table.insert(items, { separator = true })
+    table.insert(items, { title = "Quit", value = "quit" })
+
     _lua_log('[MENU] Built ' .. #items .. ' menu items')
 
     -- Check UOSC availability
@@ -7558,7 +7961,7 @@ function M.show_menu()
 
     -- Format menu for UOSC
     local menu_data = {
-        title = "Medios Macina",
+        title = "Medeia Macina",
         items = items,
     }
 

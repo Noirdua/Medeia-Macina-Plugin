@@ -61,9 +61,10 @@ def _runtime_config_root() -> Path:
 
 
 # Make repo-local packages importable even when mpv starts us from another cwd.
+# Keep the checkout root on sys.path: helper operations lazily import plugins.*,
+# which in turn import top-level API/SYS modules.
 _root_str = str(_repo_root())
-_path_added = _root_str not in sys.path
-if _path_added:
+if _root_str not in sys.path:
     sys.path.insert(0, _root_str)
 try:
     from plugins.mpv.mpv_ipc import MPVIPCClient, _windows_kill_pids, _windows_hidden_subprocess_kwargs, _windows_list_mpv_pids  # noqa: E402
@@ -73,9 +74,7 @@ try:
     from SYS.utils import format_bytes  # noqa: E402
     from PluginCore.registry import get_plugin, get_plugin_class, plugin_attr  # noqa: E402
 finally:
-    if _path_added:
-        sys.path.remove(_root_str)
-    del _root_str, _path_added
+    del _root_str
 
 REQUEST_PROP = "user-data/medeia-pipeline-request"
 RESPONSE_PROP = "user-data/medeia-pipeline-response"

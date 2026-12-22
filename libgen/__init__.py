@@ -1115,6 +1115,32 @@ class Libgen(Plugin):
             _libgen_panel("libgen download", [("error", str(exc))])
             return None
 
+    def resolve_pipe_result_download(self, result: Any, pipe_obj: Any):
+        """Materialize a piped LibGen result so file -add can upload it directly."""
+        import shutil
+        import tempfile
+
+        temp_dir = Path(tempfile.mkdtemp(prefix="libgen-add-"))
+        try:
+            source = result
+            if isinstance(result, dict):
+                metadata = result.get("full_metadata")
+                if not isinstance(metadata, dict):
+                    metadata = dict(result)
+                source = SearchResult(
+                    table=str(result.get("table") or "libgen"),
+                    title=str(result.get("title") or result.get("name") or "libgen"),
+                    path=str(result.get("path") or result.get("url") or ""),
+                    full_metadata=metadata,
+                )
+            downloaded = self.download(source, temp_dir)
+            if isinstance(downloaded, Path) and downloaded.exists():
+                return downloaded, None, temp_dir
+        except Exception as exc:
+            debug(f"[libgen] add-file auto-download failed: {exc}")
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        return None, None, None
+
     def download_url(self, url: str, output_dir: Path) -> Optional[Path]:
         """Download a direct LibGen URL using the regular mirror logic."""
         try:
