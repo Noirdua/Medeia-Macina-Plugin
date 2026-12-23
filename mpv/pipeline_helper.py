@@ -45,6 +45,25 @@ def _repo_root() -> Path:
     return package_dir.parent
 
 
+def _resolve_cli_frontend_dir() -> Optional[Path]:
+    candidates: list[Path] = []
+    for env_key in ("MEDEIA_CLI_PATH", "MM_CLI_PATH"):
+        raw = str(os.environ.get(env_key) or "").strip()
+        if raw:
+            candidates.append(Path(raw))
+    parent = _repo_root().parent
+    for name in ("Medeia-Macina-CLI", "Medeia-Macina"):
+        candidates.append(parent / name)
+    for candidate in candidates:
+        try:
+            resolved = candidate.expanduser().resolve()
+        except Exception:
+            continue
+        if (resolved / "scripts" / "cli_entry.py").is_file() or (resolved / "CLI.py").is_file():
+            return resolved
+    return None
+
+
 def _runtime_config_root() -> Path:
     """Best-effort config root for runtime execution.
 
@@ -1039,8 +1058,17 @@ def _run_op(op: str, data: Any) -> Dict[str, Any]:
                 "table": None,
             }
 
-        repo_root = _repo_root()
-        if not repl_state_is_alive(repo_root):
+        cli_root = _resolve_cli_frontend_dir()
+        if cli_root is None:
+            return {
+                "success": False,
+                "stdout": "",
+                "stderr": "",
+                "error": "CLI frontend not found",
+                "table": None,
+                "queued": False,
+            }
+        if not repl_state_is_alive(cli_root):
             return {
                 "success": False,
                 "stdout": "",
@@ -1051,7 +1079,7 @@ def _run_op(op: str, data: Any) -> Dict[str, Any]:
             }
 
         queue_path = enqueue_repl_command(
-            repo_root,
+            cli_root,
             command_text,
             source=source,
             metadata=metadata,
@@ -1102,11 +1130,26 @@ def _run_op(op: str, data: Any) -> Dict[str, Any]:
                 except Exception:
                     pass
 
-        # `python CLI.py` has no __main__ guard on older checkouts; the
-        # scripts/cli_entry.py launcher works on every version.
-        cli_script = _repo_root() / "scripts" / "cli_entry.py"
-        if not cli_script.exists():
-            cli_script = _repo_root() / "CLI.py"
+        cli_root = _resolve_cli_frontend_dir()
+        if cli_root is None:
+            return {
+                "success": False,
+                "stdout": "",
+                "stderr": "",
+                "error": "CLI frontend not found",
+                "table": None,
+            }
+        cli_script = cli_root / "scripts" / "cli_entry.py"
+        if not cli_script.is_file():
+            cli_script = cli_root / "CLI.py"
+        if not cli_script.is_file():
+            return {
+                "success": False,
+                "stdout": "",
+                "stderr": "",
+                "error": "CLI entrypoint not found",
+                "table": None,
+            }
         cmd = [
             py,
             str(cli_script.resolve()),
@@ -1121,12 +1164,15 @@ def _run_op(op: str, data: Any) -> Dict[str, Any]:
                 # Best-effort; seeds are optional.
                 pass
 
+        spawn_env = os.environ.copy()
+        spawn_env["MM_ROOT"] = str(_repo_root())
         popen_kwargs: Dict[str,
                            Any] = {
                                "stdin": subprocess.DEVNULL,
                                "stdout": subprocess.DEVNULL,
                                "stderr": subprocess.DEVNULL,
-                               "cwd": str(_repo_root()),
+                               "cwd": str(cli_root),
+                               "env": spawn_env,
                            }
         if platform.system() == "Windows":
             flags = 0

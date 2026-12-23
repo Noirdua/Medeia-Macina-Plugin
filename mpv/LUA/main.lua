@@ -3049,10 +3049,17 @@ local function _write_repl_queue_file_local(command_text, source_text, metadata)
     if not _path_exists(log_dir) then
         return nil, 'Log directory not found'
     end
+    local queue_dir = utils.join_path(log_dir, 'repl_queue')
+    if not _path_exists(queue_dir) then
+        os.execute('mkdir "' .. queue_dir .. '"')
+    end
+    if not _path_exists(queue_dir) then
+        return nil, 'repl queue directory not found'
+    end
 
     local stamp = tostring(math.floor(mp.get_time() * 1000))
     local token = tostring(math.random(100000, 999999))
-    local path = utils.join_path(log_dir, 'medeia-repl-queue-' .. stamp .. '-' .. token .. '.json')
+    local path = utils.join_path(queue_dir, stamp .. '-' .. token .. '.json')
     local payload = {
         id = stamp .. '-' .. token,
         command = command_text,
