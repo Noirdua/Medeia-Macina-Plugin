@@ -671,6 +671,15 @@ def _libgen_metadata_to_tags(meta: Dict[str, Any]) -> List[str]:
 
 
 class Libgen(Plugin):
+    TAGGABLE_COLUMNS = {
+        "author": "author",
+        "authors": "author",
+        "isbn": "isbn",
+        "publisher": "publisher",
+        "year": "year",
+        "language": "language",
+        "series": "series",
+    }
     PLUGIN_NAME = "libgen"
     PLUGIN_VERSION = "1.0.0"
     PLUGIN_AUTHOR = "Medeia"
@@ -922,13 +931,34 @@ class Libgen(Plugin):
                 )
                 last_progress_time[0] = now
 
-            ok, final_path = download_from_mirror(
-                target,
-                out_path,
-                progress_callback=progress_callback,
-                log_info=None,
-                log_error=lambda msg: _libgen_panel("libgen download", [("error", msg)]),
-            )
+            ok, final_path = False, None
+            attempt_targets = [target]
+            if md5:
+                for mirror in MIRRORS:
+                    attempt = urljoin(mirror, f"/ads.php?md5={md5}")
+                    if attempt not in attempt_targets:
+                        attempt_targets.append(attempt)
+            for attempt_index, attempt_target in enumerate(attempt_targets):
+                if attempt_index > 0:
+                    _libgen_panel(
+                        "libgen download",
+                        [("retry", str(attempt_index)), ("mirror", str(attempt_target))],
+                    )
+                attempt_path = out_path if attempt_index == 0 else unique_path(out_path)
+                ok, final_path = download_from_mirror(
+                    attempt_target,
+                    attempt_path,
+                    progress_callback=progress_callback,
+                    log_info=None,
+                    log_error=lambda msg: _libgen_panel("libgen download", [("error", msg)]),
+                )
+                if ok and final_path:
+                    break
+                try:
+                    if attempt_path.exists() and attempt_path.is_file() and attempt_path.stat().st_size == 0:
+                        attempt_path.unlink()
+                except Exception:
+                    pass
             progress_bar.finish()
             if live is not None and transfer_started[0] and hasattr(live, "finish_transfer"):
                 try:
@@ -1115,6 +1145,48 @@ class Libgen(Plugin):
             _libgen_panel("libgen download", [("error", str(exc))])
             return None
 
+    @staticmethod
+    def _extract_extension(result: Any, pipe_obj: Any = None) -> str:
+        candidates: List[Any] = []
+        if isinstance(result, dict):
+            candidates.extend([
+                result.get("full_metadata"),
+                result.get("metadata"),
+                result.get("extra"),
+                result,
+            ])
+        else:
+            candidates.extend([
+                getattr(result, "full_metadata", None),
+                getattr(result, "metadata", None),
+                getattr(result, "extra", None),
+            ])
+        if pipe_obj is not None:
+            candidates.extend([
+                getattr(pipe_obj, "metadata", None),
+                getattr(pipe_obj, "extra", None),
+            ])
+        for candidate in candidates:
+            if not isinstance(candidate, dict):
+                continue
+            for key in ("extension", "ext", "format"):
+                value = str(candidate.get(key) or "").strip().lstrip(".").lower()
+                if value:
+                    return value
+        try:
+            columns = result.get("columns") if isinstance(result, dict) else getattr(result, "columns", None)
+            for pair in columns or []:
+                if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+                    continue
+                label = str(pair[0] or "").strip().lower()
+                if label in {"ext", "extension", "format"}:
+                    value = str(pair[1] or "").strip().lstrip(".").lower()
+                    if value:
+                        return value
+        except Exception:
+            pass
+        return ""
+
     def resolve_pipe_result_download(self, result: Any, pipe_obj: Any):
         """Materialize a piped LibGen result so file -add can upload it directly."""
         import shutil
@@ -1122,19 +1194,100 @@ class Libgen(Plugin):
 
         temp_dir = Path(tempfile.mkdtemp(prefix="libgen-add-"))
         try:
+            extension = self._extract_extension(result, pipe_obj)
             source = result
             if isinstance(result, dict):
                 metadata = result.get("full_metadata")
                 if not isinstance(metadata, dict):
                     metadata = dict(result)
+                else:
+                    metadata = dict(metadata)
+                if extension and not metadata.get("extension"):
+                    metadata["extension"] = extension
                 source = SearchResult(
                     table=str(result.get("table") or "libgen"),
                     title=str(result.get("title") or result.get("name") or "libgen"),
                     path=str(result.get("path") or result.get("url") or ""),
                     full_metadata=metadata,
                 )
+            else:
+                metadata = getattr(result, "full_metadata", None)
+                if extension:
+                    if not isinstance(metadata, dict):
+                        metadata = {}
+                    elif not metadata.get("extension"):
+                        metadata = dict(metadata)
+                        metadata["extension"] = extension
+                    try:
+                        result.full_metadata = metadata
+                    except Exception:
+                        pass
             downloaded = self.download(source, temp_dir)
             if isinstance(downloaded, Path) and downloaded.exists():
+                if not downloaded.suffix:
+                    detected = extension or _sniff_extension(downloaded) or ""
+                    if detected:
+                        candidate = unique_path(downloaded.with_suffix(f".{detected.lstrip('.')}"))
+                        try:
+                            downloaded.replace(candidate)
+                            downloaded = candidate
+                        except Exception:
+                            pass
+                # Propagate LibGen metadata tags (and ISBN lookup enrichment) back
+                # to the piped item so file -add sends them to the destination store.
+                try:
+                    isbn_values: List[str] = []
+                    md_blocks = [getattr(source, "full_metadata", None)]
+                    if isinstance(result, dict):
+                        md_blocks.extend([result.get("full_metadata"), result.get("metadata"), result])
+                    else:
+                        md_blocks.extend([getattr(result, "full_metadata", None), getattr(result, "metadata", None)])
+                    for block in md_blocks:
+                        if not isinstance(block, dict):
+                            continue
+                        raw_isbn = block.get("isbn")
+                        if isinstance(raw_isbn, list):
+                            isbn_values.extend(_extract_isbns(" ".join(str(v) for v in raw_isbn)))
+                        elif raw_isbn:
+                            isbn_values.extend(_extract_isbns(str(raw_isbn)))
+                    preferred_isbn = _prefer_isbn(isbn_values)
+                    if preferred_isbn:
+                        enriched_tags, enriched_source = _enrich_book_tags_from_isbn(
+                            preferred_isbn,
+                            config=getattr(self, "config", None),
+                        )
+                        if enriched_tags:
+                            try:
+                                source.tag.update(set(enriched_tags))
+                            except Exception:
+                                pass
+                        if enriched_source:
+                            source_md = getattr(source, "full_metadata", None)
+                            if isinstance(source_md, dict):
+                                source_md["metadata_enriched_from"] = enriched_source
+                    tags = set(str(tag) for tag in (getattr(source, "tag", None) or []) if str(tag).strip())
+                    for column_tag in self.tags_from_result(result) or []:
+                        if str(column_tag).strip():
+                            tags.add(str(column_tag).strip())
+                    if isinstance(result, dict):
+                        existing = result.get("tag")
+                        if not isinstance(existing, list):
+                            existing = []
+                        result["tag"] = sorted({str(tag).strip() for tag in existing if str(tag).strip()} | tags)
+                    else:
+                        try:
+                            current = set(str(tag) for tag in (getattr(result, "tag", None) or []) if str(tag).strip())
+                            result.tag = current | tags
+                        except Exception:
+                            pass
+                    if pipe_obj is not None:
+                        try:
+                            current_pipe = set(str(tag) for tag in (getattr(pipe_obj, "tag", None) or []) if str(tag).strip())
+                            pipe_obj.tag = sorted(current_pipe | tags)
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    debug(f"[libgen] tag propagation failed: {exc}")
                 return downloaded, None, temp_dir
         except Exception as exc:
             debug(f"[libgen] add-file auto-download failed: {exc}")
@@ -1862,9 +2015,12 @@ def _resolve_download_url(
                 ads_hosts.append(f"{parsed_start.scheme or 'https'}://{parsed_start.netloc}")
         except Exception:
             pass
-        for extra in ("https://libgen.gl", "https://libgen.li"):
-            if extra not in ads_hosts:
-                ads_hosts.append(extra)
+        for extra in MIRRORS:
+            base = str(extra or "").rstrip("/")
+            if base and base not in ads_hosts:
+                ads_hosts.append(base)
+                if len(ads_hosts) >= 5:
+                    break
         from API.HTTP import HTTPClient
 
         try:
@@ -2013,6 +2169,26 @@ def _guess_filename_extension(download_url: str,
     return None
 
 
+def _sniff_extension(path: Path) -> Optional[str]:
+    """Detect a common ebook extension from the downloaded file's magic bytes."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(4096)
+    except Exception:
+        return None
+    if head.startswith(b"%PDF-"):
+        return "pdf"
+    if head.startswith(b"PK\x03\x04"):
+        if b"mimetypeapplication/epub+zip" in head or b"EPUB" in head[:2048]:
+            return "epub"
+        return "cbz"
+    if head.startswith(b"AT&TFORM") and b"DJVU" in head[:32]:
+        return "djvu"
+    if head.startswith(b"\xd0\xcf\x11\xe0"):
+        return "mobi"
+    return None
+
+
 def _apply_extension(path: Path, extension: Optional[str]) -> Path:
     """Rename the path to match the detected extension, if needed."""
     if not extension:
@@ -2089,7 +2265,7 @@ def download_from_mirror(
                 headers=req_headers,
             )
 
-        final_extension = _guess_filename_extension(download_url, headers)
+        final_extension = _guess_filename_extension(download_url, headers) or _sniff_extension(output_path)
         final_path = _apply_extension(output_path, final_extension)
         return True, final_path
 
