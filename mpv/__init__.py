@@ -19,6 +19,9 @@ class Mpv(Plugin):
     PLUGIN_DESCRIPTION = "Play media in mpv with Medeia Lua UI, playlists, and pipeline helper."
     PLUGIN_ALIASES = (".mpv", ".pipe")
     EXPOSE_AS_FILE_PROVIDER = False
+    HTTP_ROUTES = {
+        "POST /play": "http_play",
+    }
     PLUGIN_UPLOADS = (
         {
             "dest": "splash.png",
@@ -57,3 +60,32 @@ class Mpv(Plugin):
 
     def validate(self) -> bool:
         return True
+
+    def http_play(self, request: dict) -> tuple[int, dict]:
+        body = request.get("body") if isinstance(request, dict) else {}
+        if not isinstance(body, dict):
+            body = {}
+        from medeia_api.file_access import resolve_view_file
+        from medeia_api.media_playback import (
+            is_mpv_media_file,
+            is_mpv_media_url,
+            play_mpv_file,
+            play_mpv_url,
+        )
+
+        raw_target = str(body.get("path") or "").strip()
+        if raw_target.lower().startswith(("http://", "https://")):
+            if not is_mpv_media_url(raw_target):
+                return 400, {"ok": False, "error": "URL is not an mpv-compatible media URL."}
+            return 200, play_mpv_url(
+                raw_target,
+                title=str(body.get("title") or ""),
+                instance=str(body.get("instance") or body.get("store") or ""),
+                file_hash=str(body.get("hash") or ""),
+            )
+        target = resolve_view_file(raw_target)
+        if target is None:
+            return 404, {"ok": False, "error": "File not found or outside allowed media folders."}
+        if not is_mpv_media_file(target):
+            return 400, {"ok": False, "error": "Not an mpv-compatible media file."}
+        return 200, play_mpv_file(target, title=str(body.get("title") or ""))

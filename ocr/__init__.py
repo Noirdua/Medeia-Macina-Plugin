@@ -16,6 +16,9 @@ class Ocr(Plugin):
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Extract text from screenshots and images. Windows uses built-in OCR. Linux uses Tesseract."
     SUPPORTED_CMDLETS = frozenset()
+    HTTP_ROUTES = {
+        "POST /note": "http_note",
+    }
     PLUGIN_TOOLS = (
         {
             "id": "extract",
@@ -42,6 +45,17 @@ class Ocr(Plugin):
             raise ValueError("Choose a screenshot or image file.")
         text = extract_text(path)
         return {"ok": True, "text": text, "message": text or "No text found."}
+
+    def http_note(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        body = request.get("body") if isinstance(request, dict) else {}
+        if not isinstance(body, dict):
+            body = {}
+        return apply_library_ocr(
+            str(body.get("hash") or ""),
+            str(body.get("instance") or ""),
+            str(body.get("path") or ""),
+            str(body.get("note") or "OCR"),
+        )
 
 
 def save_ocr_note(file_hash: str, instance: str, text: str, note_name: str = "OCR") -> None:

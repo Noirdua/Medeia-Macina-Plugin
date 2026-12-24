@@ -19,6 +19,9 @@ class FoliatePlugin(Plugin):
     PLUGIN_AUTHOR = "Medeia"
     SUPPORTED_CMDLETS = frozenset()
     EXPOSE_AS_FILE_PROVIDER = False
+    HTTP_ROUTES = {
+        "GET /config": "http_config",
+    }
     CONFIG_HELP = (
         "Foliate-js is bundled in the Medeia GUI. Click the book icon on a book file's detail card to open it in a reader tab.",
         "Supported formats: EPUB, MOBI, AZW/AZW3, PRC, FB2/FBZ, CBZ, and PDF.",
@@ -84,6 +87,13 @@ class FoliatePlugin(Plugin):
 
     def validate(self) -> bool:
         return True
+
+    def http_config(self, request: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        _ = request
+        from SYS.config import load_config
+        from .reader_files import reader_settings
+
+        return {"ok": True, "settings": reader_settings(load_config())}
 
     def test_connection(
         self,
