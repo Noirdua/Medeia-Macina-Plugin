@@ -14,7 +14,7 @@ from SYS.cmdlet_spec import Cmdlet, CmdletArg, parse_cmdlet_args
 from PluginCore.registry import get_plugin, get_plugin_for_url
 from SYS.logger import debug, get_thread_stream, is_debug_enabled, set_debug, set_thread_stream
 from SYS.result_table import Table
-from plugins.mpv.mpv_ipc import MPV
+from .mpv_ipc import MPV
 from SYS import pipeline as ctx
 from SYS.models import PipeObject
 
@@ -839,7 +839,7 @@ def _prefetch_notes_async(
 
     def _worker() -> None:
         try:
-            from plugins.mpv.lyric import (
+            from .lyric import (
                 load_cached_notes,
                 set_notes_prefetch_pending,
                 store_cached_notes,
@@ -868,7 +868,7 @@ def _prefetch_notes_async(
             debug(f"MPV note prefetch failed for {key}: {exc}", file=sys.stderr)
         finally:
             try:
-                from plugins.mpv.lyric import set_notes_prefetch_pending
+                from .lyric import set_notes_prefetch_pending
 
                 set_notes_prefetch_pending(store, file_hash, False)
             except Exception:
@@ -1742,7 +1742,7 @@ def _queue_items(
     # Just verify cookies are configured, don't try to set via IPC
     _ensure_ytdl_cookies(config)
     try:
-        from plugins.mpv.subtitle_config import sync_subtitle_lua_options
+        from .subtitle_config import sync_subtitle_lua_options
 
         sync_subtitle_lua_options(config)
         _send_ipc_command(

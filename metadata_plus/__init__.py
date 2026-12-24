@@ -1942,6 +1942,7 @@ def get_metadata_plugin_for_url(
 
 class MetadataPlus(Plugin):
     PLUGIN_NAME = "metadata+"
+    PLUGIN_DEPENDS = ("tidal", "ytdlp")
     PLUGIN_VERSION = "1.0.0"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = (

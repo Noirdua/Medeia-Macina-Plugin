@@ -738,7 +738,7 @@ class Torrent(Plugin):
         if not job_id:
             return False
         try:
-            from plugins.torrent.engine import get_engine
+            from .engine import get_engine
 
             engine = get_engine()
             job = engine.get(job_id)
@@ -798,7 +798,7 @@ class Torrent(Plugin):
         return "alldebrid"
 
     def _storage_dirs(self) -> tuple[Path, Path]:
-        from plugins.torrent.engine import default_dirs
+        from .engine import default_dirs
 
         incomplete, complete, _state = default_dirs()
         inc = str(self.plugin_setting("incomplete_dir", "Incomplete folder", default="") or "").strip()
@@ -979,7 +979,7 @@ class Torrent(Plugin):
         return magnet
 
     def _engine(self):
-        from plugins.torrent import engine as engine_mod
+        from . import engine as engine_mod
 
         engine = engine_mod._ENGINE
         if engine is None:

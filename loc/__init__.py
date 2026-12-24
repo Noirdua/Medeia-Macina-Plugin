@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from API.HTTP import download_direct_file
-from plugins.loc.api import LOCClient
+from .api import LOCClient
 from PluginCore.base import Plugin, SearchResult
 from SYS.cli_syntax import get_free_text, parse_query
 from SYS.logger import log

@@ -681,6 +681,7 @@ class Libgen(Plugin):
         "series": "series",
     }
     PLUGIN_NAME = "libgen"
+    PLUGIN_DEPENDS = ("metadata_plus",)
     PLUGIN_VERSION = "1.0.0"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Library Genesis book search and download."

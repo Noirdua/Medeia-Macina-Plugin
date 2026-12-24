@@ -160,7 +160,7 @@ def open_targets(targets: Sequence[str]) -> int:
     try:
         from mpv_ipc import MPV
     except ImportError:
-        from plugins.mpv.mpv_ipc import MPV
+        from .mpv_ipc import MPV
 
     media, options, titles = _split_launch_args(targets)
     if titles and media and not any(

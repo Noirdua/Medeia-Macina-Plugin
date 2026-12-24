@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import unquote
 
-import paramiko
 
 from PluginCore.base import Plugin, SearchResult, parse_inline_query_arguments
 from SYS.metadata import build_sidecar_payloads
@@ -52,6 +51,7 @@ class SCP(Plugin):
     PLUGIN_VERSION = "1.0.0"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "SSH file transfer over SCP and SFTP (not FTP)."
+    PLUGIN_REQUIRES = ("paramiko>=3.5.0", "scp>=0.14.5")
     MULTI_INSTANCE = True
     PLUGIN_ALIASES = ("sftp", "ssh")
     URL = ("scp://", "sftp://")
@@ -952,7 +952,8 @@ class SCP(Plugin):
             }
 
         try:
-            key = paramiko.RSAKey.generate(bits=4096)
+            from ._connection import require_paramiko
+            key = require_paramiko().RSAKey.generate(bits=4096)
             key.write_private_key_file(str(target))
             comment = f"{settings.get('username') or 'medeia'}@{settings.get('host') or 'scp'}"
             public_path.write_text(f"{key.get_name()} {key.get_base64()} {comment}\n", encoding="utf-8")
@@ -976,7 +977,7 @@ class SCP(Plugin):
                 pass
             return {"ok": False, "message": f"SSH key generation failed: {exc}"}
 
-    def _connect_ssh(self, overrides: Optional[Dict[str, Any]] = None) -> paramiko.SSHClient:
+    def _connect_ssh(self, overrides: Optional[Dict[str, Any]] = None) -> Any:
         return connect_ssh(
             self._host,
             self._port,

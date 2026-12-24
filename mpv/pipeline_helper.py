@@ -86,7 +86,13 @@ _root_str = str(_repo_root())
 if _root_str not in sys.path:
     sys.path.insert(0, _root_str)
 try:
-    from plugins.mpv.mpv_ipc import MPVIPCClient, _windows_kill_pids, _windows_hidden_subprocess_kwargs, _windows_list_mpv_pids  # noqa: E402
+    if __package__:
+        from .mpv_ipc import MPVIPCClient, _windows_kill_pids, _windows_hidden_subprocess_kwargs, _windows_list_mpv_pids  # noqa: E402
+    else:
+        try:
+            from plugins.mpv.mpv_ipc import MPVIPCClient, _windows_kill_pids, _windows_hidden_subprocess_kwargs, _windows_list_mpv_pids  # noqa: E402
+        except ModuleNotFoundError:
+            from mpv_ipc import MPVIPCClient, _windows_kill_pids, _windows_hidden_subprocess_kwargs, _windows_list_mpv_pids  # noqa: E402
     from SYS.config import load_config, reload_config  # noqa: E402
     from SYS.logger import set_debug, debug, set_thread_stream  # noqa: E402
     from SYS.repl_queue import enqueue_repl_command, repl_state_is_alive  # noqa: E402
@@ -931,6 +937,11 @@ def _write_page_url_file(page_url: str) -> None:
         _append_helper_log(f"[ytdlp-resolve] wrote page-url file url={page_url}")
     except Exception as exc:
         _append_helper_log(f"[ytdlp-resolve] page-url file failed: {type(exc).__name__}: {exc}")
+
+
+def run_op(op: str, data: Any) -> Dict[str, Any]:
+    """Public helper-only operation entry point for external integrations (e.g. browser extension)."""
+    return _run_op(op, data)
 
 
 def _run_op(op: str, data: Any) -> Dict[str, Any]:

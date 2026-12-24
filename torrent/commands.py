@@ -43,7 +43,7 @@ def _publish_jobs() -> int:
     from SYS.result_publication import publish_result_table
 
     try:
-        from plugins.torrent.engine import get_engine
+        from .engine import get_engine
 
         get_engine()
     except Exception:

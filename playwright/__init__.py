@@ -158,7 +158,7 @@ class Playwright(Plugin):
     def run_tool(self, tool_id: str, inputs: Dict[str, Any]) -> Dict[str, Any]:
         if str(tool_id or "").strip() != "screenshot":
             raise ValueError(f"Unknown Playwright tool: {tool_id}")
-        from plugins.playwright import screenshot as shot
+        from . import screenshot as shot
 
         values = inputs if isinstance(inputs, dict) else {}
 

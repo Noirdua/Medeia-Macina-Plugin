@@ -12,7 +12,7 @@ from typing import Any, Dict, Iterable, List, Optional, Callable, Tuple
 from urllib.parse import urlparse
 
 from API.HTTP import HTTPClient, download_direct_file
-from plugins.alldebrid.api import AllDebridClient, parse_magnet_or_hash, is_torrent_file
+from .api import AllDebridClient, parse_magnet_or_hash, is_torrent_file
 from PluginCore.base import Plugin, SearchResult
 from SYS.plugin_helpers import TablePluginMixin
 from SYS.item_accessors import get_field as _extract_value
@@ -851,7 +851,7 @@ class AllDebrid(TablePluginMixin, Plugin):
                 "detail": "AllDebrid API key is missing. Add it in Plugin settings.",
             }
         try:
-            from plugins.alldebrid.api import AllDebridClient
+            from .api import AllDebridClient
 
             client = AllDebridClient(api_key)
             info = client.get_user_info()
@@ -903,7 +903,7 @@ class AllDebrid(TablePluginMixin, Plugin):
             if not api_key:
                 raise ValueError("AllDebrid API key is not configured. Add it in Plugin settings first.")
             try:
-                from plugins.alldebrid.api import convert_link_with_debrid
+                from .api import convert_link_with_debrid
                 direct = convert_link_with_debrid(source, str(api_key))
             except Exception as exc:
                 raise ValueError(f"AllDebrid link unlock failed: {exc}") from exc
@@ -1004,7 +1004,7 @@ class AllDebrid(TablePluginMixin, Plugin):
                 return None
 
             try:
-                from plugins.alldebrid.api import AllDebridClient
+                from .api import AllDebridClient
 
                 client = AllDebridClient(api_key)
             except Exception as exc:
@@ -1752,7 +1752,7 @@ class AllDebrid(TablePluginMixin, Plugin):
         view = view or "folders"
 
         try:
-            from plugins.alldebrid.api import AllDebridClient
+            from .api import AllDebridClient
 
             client = AllDebridClient(api_key)
         except Exception as exc:

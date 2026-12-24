@@ -184,7 +184,7 @@ class PodcastIndex(Plugin):
         feed_url = str(feed_md.get("url") or item0.get("path") or "").strip()
 
         try:
-            from plugins.podcastindex.api import PodcastIndexClient
+            from .api import PodcastIndexClient
 
             client = PodcastIndexClient(key, secret)
             if feed_id:
@@ -388,7 +388,7 @@ class PodcastIndex(Plugin):
             return []
 
         try:
-            from plugins.podcastindex.api import PodcastIndexClient
+            from .api import PodcastIndexClient
 
             client = PodcastIndexClient(key, secret)
             feeds = client.search_byterm(query, max_results=limit)

@@ -325,6 +325,11 @@ def _version_probe(mpv_path: str) -> Tuple[bool, Optional[str]]:
     return False, f"MPV returned non-zero exit code: {result.returncode}"
 
 
+def check_mpv_availability() -> Tuple[bool, Optional[str]]:
+    """Public helper returning (available, reason) for the mpv executable."""
+    return _check_mpv_availability()
+
+
 def _check_mpv_availability() -> Tuple[bool, Optional[str]]:
     """Return (available, reason) for the mpv executable.
 
@@ -939,7 +944,7 @@ class MPV:
         except Exception:
             pass
         try:
-            from plugins.mpv.subtitle_config import sync_subtitle_lua_options
+            from .subtitle_config import sync_subtitle_lua_options
 
             sync_subtitle_lua_options()
         except Exception:
@@ -947,7 +952,7 @@ class MPV:
 
         uosc_font_dir = None
         try:
-            from plugins.mpv.uosc_support import prepare_uosc_runtime
+            from .uosc_support import prepare_uosc_runtime
 
             uosc_font_dir = prepare_uosc_runtime(portable_config_dir)
         except Exception:
