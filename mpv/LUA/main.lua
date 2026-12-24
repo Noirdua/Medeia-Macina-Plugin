@@ -387,8 +387,8 @@ local function _emit_to_mpv_log(payload)
     pcall(msg.verbose, text)
 end
 
--- Dedicated Lua log: write directly to logs.db database for unified logging
--- Fallback to stderr if database unavailable
+-- File plus mpv log only. Do not spawn Python here: an attached subprocess
+-- keeps the window alive until it exits, and sqlite's lock wait is 5 seconds.
 local function _lua_log(text)
     local payload = (text and tostring(text) or '')
     if payload == '' then
@@ -397,26 +397,6 @@ local function _lua_log(text)
 
     _append_lua_log_file(payload)
     _emit_to_mpv_log(payload)
-
-    -- Attempt to find repo root for database access
-    local repo_root = _detect_repo_root()
-
-    -- Write to logs.db via Python subprocess (non-blocking, async)
-    if repo_root ~= '' then
-        local python = (opts and opts.python_path) and tostring(opts.python_path) or 'python'
-        local db_path = (repo_root .. '/logs.db'):gsub('\\', '/')
-        local msg = payload:gsub('\\', '\\\\'):gsub("'", "\\'")
-
-        local script = string.format(
-            "import sqlite3; p='%s'; c=sqlite3.connect(p); c.execute(\"CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, level TEXT, module TEXT, message TEXT)\"); c.execute(\"INSERT INTO logs (level,module,message) VALUES (?,?,?)\", ('DEBUG','mpv','%s')); c.commit(); c.close()",
-            db_path,
-            msg
-        )
-
-        pcall(function()
-            mp.command_native_async({ name = 'subprocess', args = { python, '-c', script } }, function() end)
-        end)
-    end
 end
 
 _lua_log('medeia lua loaded version=' .. tostring(MEDEIA_LUA_VERSION) .. ' script=' .. tostring(mp.get_script_name()))

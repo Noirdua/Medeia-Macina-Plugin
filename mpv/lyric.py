@@ -1994,7 +1994,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         except Exception:
             _LOG_FH = None
 
-    mpv = MPV(ipc_path=args.ipc) if args.ipc else MPV()
+    mpv = MPV(ipc_path=args.ipc, timeout=0.4) if args.ipc else MPV(timeout=0.4)
 
     # Prevent multiple lyric helpers from running at once for the same mpv IPC.
     if not _acquire_single_instance_lock(getattr(mpv, "ipc_path", "") or ""):

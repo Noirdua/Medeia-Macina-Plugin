@@ -143,7 +143,7 @@ class Local(Plugin):
         ]
 
     def config_helper_text(self) -> str:
-        return "Configure named local export destinations and use add-file -plugin local -instance <name|path>."
+        return "Paths are folders on the computer running the API, not the browser. Each API install has its own instances. The GUI remembers which instance this browser last used."
 
     @staticmethod
     def _looks_like_path(value: Any) -> bool:

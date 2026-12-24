@@ -33,6 +33,31 @@ from SYS.pipeline_progress import PipelineProgress
 from SYS.utils import ensure_directory, safe_output_dir, sanitize_filename, sha256_file
 from SYS.yt_metadata import extract_ytdlp_tags
 
+
+def usable_cookiefile(path: Optional[Path]) -> Optional[Path]:
+    """Return a cookie file only when it is a non-empty Netscape dump."""
+    if path is None:
+        return None
+    try:
+        if not path.is_file() or path.stat().st_size < 16:
+            return None
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.count("\t") >= 6:
+            return path
+    return None
+
+
+def _download_error_text(exc: BaseException) -> str:
+    cause = getattr(exc, "__cause__", None)
+    detail = str(cause or exc or "").strip()
+    return detail or "yt-dlp download failed"
+
 _YTDLP_TRANSFER_STATE: Dict[str, Dict[str, Any]] = {}
 _YTDLP_PLAYLIST_STEPS_BEGUN: bool = False
 _BROWSER_UA = (
@@ -1353,7 +1378,7 @@ class YtDlpTool:
 
 
     def resolve_cookiefile(self) -> Optional[Path]:
-        return self._cookiefile
+        return usable_cookiefile(self._cookiefile)
 
     def default_format(self, mode: str) -> str:
         """Determine the final yt-dlp format string.
@@ -1416,11 +1441,20 @@ class YtDlpTool:
             from SYS.logger import logger
             logger.exception("Failed to set Windows-specific yt-dlp options")
 
-        if opts.cookies_path and opts.cookies_path.is_file():
-            base_options["cookiefile"] = str(opts.cookies_path)
+        cookie_path = None
+        try:
+            from medeia_api.cookie_files import cookiefile_for_url
+
+            cookie_path = usable_cookiefile(cookiefile_for_url(opts.url))
+        except Exception:
+            cookie_path = None
+        if cookie_path is None:
+            cookie_path = usable_cookiefile(opts.cookies_path)
+        if cookie_path is not None:
+            base_options["cookiefile"] = str(cookie_path)
         else:
             cookiefile = self.resolve_cookiefile()
-            if cookiefile is not None and cookiefile.is_file():
+            if cookiefile is not None:
                 base_options["cookiefile"] = str(cookiefile)
             else:
                 # Respect configured browser cookie preference if provided; otherwise fall back to auto-detect.
@@ -1695,13 +1729,8 @@ def config_schema() -> List[Dict[str, Any]]:
             "choices": format_choices,
         },
         {
-            "key": "cookie_file",
-            "label": "Cookie file",
-            "default": "",
-        },
-        {
             "key": "cookies_from_browser",
-            "label": "Browser cookies (if no cookie file)",
+            "label": "Browser cookies (if no matching cookie file)",
             "default": "auto",
             "choices": browser_choices,
         },
@@ -3050,7 +3079,7 @@ def download_media(opts: DownloadOptions, *, config: Optional[Dict[str, Any]] = 
                             "traceback": traceback.format_exc(),
                         },
                     )
-                raise DownloadError("yt-dlp download failed") from last_error
+                raise DownloadError(_download_error_text(last_error)) from last_error
 
         if not retry_attempted:
             if _is_bandcamp_url(opts.url):
@@ -3063,7 +3092,7 @@ def download_media(opts: DownloadOptions, *, config: Optional[Dict[str, Any]] = 
                     "exception",
                     {"phase": "yt-dlp", "error": str(exc), "traceback": traceback.format_exc()},
                 )
-            raise DownloadError("yt-dlp download failed") from exc
+            raise DownloadError(_download_error_text(exc)) from exc
 
     if info is None:
         try:

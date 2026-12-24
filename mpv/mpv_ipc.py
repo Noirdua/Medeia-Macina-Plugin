@@ -60,6 +60,36 @@ def _windows_pipe_available(path: str) -> bool:
         return False
 
 
+def _windows_pipe_set_nowait(pipe: BinaryIO) -> None:
+    """Make client reads return immediately so a dying mpv cannot pin ReadFile."""
+    if platform.system() != "Windows":
+        return
+    try:
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(pipe.fileno())
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        SetNamedPipeHandleState = kernel32.SetNamedPipeHandleState
+        SetNamedPipeHandleState.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        SetNamedPipeHandleState.restype = ctypes.c_bool
+        mode = ctypes.c_uint32(0x00000001)  # PIPE_NOWAIT
+        SetNamedPipeHandleState(ctypes.c_void_p(handle), ctypes.byref(mode), None, None)
+    except Exception:
+        return
+
+
+def _windows_pipe_read_would_block(exc: BaseException) -> bool:
+    winerror = getattr(exc, "winerror", None)
+    errno = getattr(exc, "errno", None)
+    # 232 ERROR_NO_DATA is what PIPE_NOWAIT ReadFile returns when idle.
+    return winerror in {232, 231} or errno in {11, 35, 10035}
+
+
 def _windows_pipe_bytes_available(pipe: BinaryIO) -> Optional[int]:
     """Return bytes ready to read, 0 if idle, or None if the pipe is dead.
 
@@ -1176,6 +1206,9 @@ class MPVIPCClient:
                 try:
                     chunk = pipe.read(min(available, 4096))
                 except (OSError, IOError, BrokenPipeError, ConnectionResetError) as exc:
+                    if _windows_pipe_read_would_block(exc):
+                        _time.sleep(min(0.01, max(0.001, remaining)))
+                        continue
                     if not self.silent:
                         debug(f"Pipe readline failed: {exc}")
                     self.disconnect()
@@ -1290,6 +1323,7 @@ class MPVIPCClient:
                     # Try to open the named pipe
                     self.sock = open(self.socket_path, "r+b", buffering=0)
                     self._recv_buffer = b""
+                    _windows_pipe_set_nowait(self.sock)
                     return True
                 except (OSError, IOError) as exc:
                     if not self.silent:
