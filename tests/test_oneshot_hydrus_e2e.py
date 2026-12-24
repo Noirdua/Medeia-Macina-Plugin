@@ -29,9 +29,25 @@ import pytest
 PLUGIN_REPO = Path(__file__).resolve().parents[1]
 BASE = Path(os.environ.get("MEDEIA_MACINA_ROOT", str(PLUGIN_REPO.parent / "Medeia-Macina")))
 
+
+def _find_api_root() -> Path:
+    env_api = os.environ.get("MEDEIA_API_ROOT", "").strip()
+    if env_api:
+        return Path(env_api)
+    if (BASE / "SYS").is_dir():
+        return BASE
+    for name in ("medeia-macina-api", "Medeia-Macina-API", "Medeia-Macina-Api"):
+        cand = PLUGIN_REPO.parent / name
+        if (cand / "SYS").is_dir():
+            return cand
+    return BASE
+
+
+API_ROOT = _find_api_root()
+
 pytestmark = pytest.mark.skipif(
-    not (BASE / "scripts" / "cli_entry.py").exists() or sys.platform == "win32",
-    reason="base checkout not available (set MEDEIA_MACINA_ROOT) or not POSIX",
+    not (BASE / "scripts" / "cli_entry.py").exists() or not (API_ROOT / "SYS").is_dir() or sys.platform == "win32",
+    reason="base CLI/API checkout not available (set MEDEIA_MACINA_ROOT / MEDEIA_API_ROOT) or not POSIX",
 )
 
 PNG = bytes.fromhex(
@@ -158,12 +174,20 @@ class FakeIpc:
 def root():
     tmp = Path(tempfile.mkdtemp(prefix="mm-e2e-"))
     dest = tmp / "base"
-    shutil.copytree(
-        BASE, dest,
-        ignore=shutil.ignore_patterns(".git", "Log", "medios.db*", "logs*", "__pycache__", ".venv", "venv", "tests", ".config_key", "plugins"),
+    ignore = shutil.ignore_patterns(
+        ".git", "Log", "medios.db*", "logs*", "__pycache__", ".venv", "venv", "tests", ".config_key", "plugins"
     )
+    if API_ROOT.resolve() != BASE.resolve():
+        shutil.copytree(API_ROOT, dest, ignore=ignore)
+        shutil.copytree(BASE, dest, ignore=ignore, dirs_exist_ok=True)
+    else:
+        shutil.copytree(BASE, dest, ignore=ignore)
     (dest / "plugins").mkdir(exist_ok=True)
-    shutil.copy2(BASE / "plugins" / "__init__.py", dest / "plugins" / "__init__.py") if (BASE / "plugins" / "__init__.py").exists() else None
+    for source in (API_ROOT, BASE):
+        init_py = source / "plugins" / "__init__.py"
+        if init_py.exists():
+            shutil.copy2(init_py, dest / "plugins" / "__init__.py")
+            break
     for child in PLUGIN_REPO.iterdir():
         if child.is_dir() and (child / "__init__.py").exists():
             shutil.copytree(child, dest / "plugins" / child.name, ignore=shutil.ignore_patterns("__pycache__"))
@@ -171,14 +195,21 @@ def root():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _configure(root: Path, port: int) -> None:
+def _unused_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _configure(root: Path, port: int, api_port: int) -> None:
     code = (
         "from SYS.config import load_config, save_config\n"
         "c = load_config()\n"
         "c.setdefault('plugin', {}).setdefault('hydrusnetwork', {})['rpi'] = "
         "{'NAME': 'rpi', 'URL': 'http://127.0.0.1:%d', 'API': 'a' * 64}\n"
+        "c.setdefault('plugin', {}).setdefault('api', {})['port'] = %d\n"
         "save_config(c)\n"
-    ) % port
+    ) % (port, api_port)
     subprocess.run([sys.executable, "-c", code], cwd=str(root), check=True, capture_output=True,
                    env={**os.environ, "MM_ROOT": str(root), "PYTHONPATH": str(root)})
 
@@ -188,7 +219,8 @@ def _run(root: Path, tmp_path: Path, mode: str, extra_env=None):
     sock_dir = tempfile.mkdtemp(prefix="mmipc-")
     ipc = FakeIpc(os.path.join(sock_dir, "mpv.sock"))
     try:
-        _configure(root, hydrus.port)
+        unused_api_port = _unused_port()
+        _configure(root, hydrus.port, unused_api_port)
         png = tmp_path / "shot.png"
         png.write_bytes(PNG)
         pipeline = (
@@ -206,7 +238,7 @@ def _run(root: Path, tmp_path: Path, mode: str, extra_env=None):
             [sys.executable, str(root / "scripts" / "cli_entry.py"), "pipeline", "--pipeline", pipeline,
              "--metadata-json", json.dumps(meta)],
             cwd=str(tmp_path), capture_output=True, text=True, timeout=90,
-            env={**os.environ, "PYTHONPATH": "", **(extra_env or {})},
+            env={**os.environ, "PYTHONPATH": "", "MEDEIA_API_URL": "", "MEDEIA_API_PORT": str(unused_api_port), **(extra_env or {})},
         )
         elapsed = time.time() - started
         time.sleep(0.3)
