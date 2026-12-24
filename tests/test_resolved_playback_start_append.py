@@ -12,14 +12,31 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 BASE = Path(os.environ.get("MEDEIA_MACINA_ROOT", str(ROOT.parent / "Medeia-Macina")))
 
+
+def _find_api_root() -> Path:
+    env_api = os.environ.get("MEDEIA_API_ROOT", "").strip()
+    if env_api:
+        return Path(env_api)
+    if (BASE / "SYS").is_dir():
+        return BASE
+    for name in ("medeia-macina-api", "Medeia-Macina-API", "Medeia-Macina-Api"):
+        cand = ROOT.parent / name
+        if (cand / "SYS").is_dir():
+            return cand
+    return BASE
+
+
+API_ROOT = _find_api_root()
+
 pytestmark = pytest.mark.skipif(
-    not (BASE / "CLI.py").exists(), reason="base Medeia-Macina checkout not found"
+    not (API_ROOT / "plugins").is_dir(), reason="base Medeia-Macina API checkout not found"
 )
 
 
 @pytest.fixture()
 def helper(monkeypatch):
     monkeypatch.syspath_prepend(str(BASE))
+    monkeypatch.syspath_prepend(str(API_ROOT))
     # The plugin normally lives at <base>/plugins/mpv; point that package at this checkout.
     import types
 
