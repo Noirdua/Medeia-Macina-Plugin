@@ -287,6 +287,16 @@ local function _get_lua_source_path()
     return ''
 end
 
+local _SIBLING_CLI_DIR_NAMES = {
+    'Medeia-Macina-CLI',
+    'Medeia-Macina-cli',
+    'medeia-macina-cli',
+    'Medeia-Macina',
+    'medeia-macina',
+    'Medios-Macina',
+    'medios-macina',
+}
+
 local function _detect_repo_root()
     local function find_up(start_dir, relative_path, max_levels)
         local d = start_dir
@@ -296,6 +306,27 @@ local function _detect_repo_root()
                 local candidate = d .. '/' .. relative_path
                 if utils.file_info(candidate) then
                     return candidate
+                end
+            end
+            local parent = d and d:match('(.*)[/\\]') or nil
+            if not parent or parent == d or parent == '' then
+                break
+            end
+            d = parent
+        end
+        return nil
+    end
+
+    local function find_sibling_cli(start_dir, max_levels)
+        local d = start_dir
+        local levels = max_levels or 8
+        for _ = 0, levels do
+            if d and d ~= '' then
+                for _, name in ipairs(_SIBLING_CLI_DIR_NAMES) do
+                    local candidate = d .. '/' .. name .. '/CLI.py'
+                    if utils.file_info(candidate) then
+                        return d .. '/' .. name
+                    end
                 end
             end
             local parent = d and d:match('(.*)[/\\]') or nil
@@ -319,6 +350,15 @@ local function _detect_repo_root()
             local cli = find_up(base, 'CLI.py', 8)
             if cli and cli ~= '' then
                 return cli:match('(.*)[/\\]') or ''
+            end
+        end
+    end
+
+    for _, base in ipairs(bases) do
+        if base ~= '' then
+            local sibling = find_sibling_cli(base, 8)
+            if sibling and sibling ~= '' then
+                return sibling
             end
         end
     end
