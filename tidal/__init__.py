@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
-from plugins.tidal.api import (
+from .api import (
     Tidal as TidalApi,
     build_track_tags,
     coerce_duration_seconds,
@@ -20,7 +20,7 @@ from plugins.tidal.api import (
 from PluginCore.base import Plugin, SearchResult
 from SYS.field_access import get_field
 from SYS.utils import sanitize_filename
-from plugins.tidal.manifest import resolve_tidal_manifest_path
+from .manifest import resolve_tidal_manifest_path
 from SYS import pipeline as pipeline_context
 from SYS.logger import debug, log
 

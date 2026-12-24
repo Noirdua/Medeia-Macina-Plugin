@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PluginCore.backend_base import BackendBase
 
-from plugins.hydrusnetwork.store_backend import HydrusStoreOperations
+from .store_backend import HydrusStoreOperations
 
 
 class HydrusStoreProxy(BackendBase):

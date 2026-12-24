@@ -42,7 +42,7 @@ from SYS import pipeline as pipeline_context
 # Playwright & Screenshot Dependencies
 # ============================================================================
 
-from plugins.playwright.runtime import PlaywrightTimeoutError, PlaywrightTool, USER_AGENT
+from .runtime import PlaywrightTimeoutError, PlaywrightTool, USER_AGENT
 
 try:
     from SYS.config import resolve_output_dir

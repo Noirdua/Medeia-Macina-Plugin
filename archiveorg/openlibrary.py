@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 from API.HTTP import HTTPClient
 from API.HTTP import PageResponse, PageSession, get_page_session
 from PluginCore.base import SearchResult
-from plugins.archiveorg._common import archive_credentials, plugin_config_entry
+from ._common import archive_credentials, plugin_config_entry
 from SYS.utils import sanitize_filename
 from SYS.cli_syntax import get_field, get_free_text, parse_query
 from SYS.logger import log

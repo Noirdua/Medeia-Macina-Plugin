@@ -10,7 +10,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from PluginCore.base import Plugin, SearchResult
-from plugins.hydrusnetwork.store_backend import HydrusStoreOperations
+from .store_backend import HydrusStoreOperations
 from SYS.selection_builder import build_hash_store_selection
 from SYS.utils import format_bytes
 
@@ -31,7 +31,7 @@ def get_store_backend_classes() -> Dict[str, Any]:
     stay inside the Hydrus plugin package while older import paths remain available
     through compatibility shims.
     """
-    from plugins.hydrusnetwork.store_proxy import HydrusStoreProxy
+    from .store_proxy import HydrusStoreProxy
 
     return {"hydrusnetwork": HydrusStoreProxy}
 
@@ -78,7 +78,7 @@ class HydrusNetwork(Plugin):
 
     @classmethod
     def config_schema(cls) -> List[Dict[str, Any]]:
-        from plugins.hydrusnetwork.store_backend import HydrusStoreOperations
+        from .store_backend import HydrusStoreOperations
         return HydrusStoreOperations.config_schema()
 
     @property

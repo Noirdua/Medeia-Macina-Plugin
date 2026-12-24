@@ -1,3 +1,3 @@
-from plugins.playwright.screenshot import CMDLET
+from .screenshot import CMDLET
 
 COMMANDS = [CMDLET]

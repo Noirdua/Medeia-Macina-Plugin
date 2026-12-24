@@ -498,7 +498,7 @@ class HydrusStoreOperations:
             api_key: Hydrus Client API access key
             url: Hydrus client URL (e.g., 'http://127.0.0.1:45869')
         """
-        from plugins.hydrusnetwork.api import HydrusNetwork as HydrusClient
+        from .api import HydrusNetwork as HydrusClient
 
         if instance_name is None and NAME is not None:
             instance_name = str(NAME)
@@ -590,7 +590,7 @@ class HydrusStoreOperations:
             return None
 
         try:
-            from plugins.hydrusnetwork.api import get_tag_service_key
+            from .api import get_tag_service_key
 
             resolved = get_tag_service_key(client, normalized)
         except Exception:
@@ -742,14 +742,14 @@ class HydrusStoreOperations:
 
         # Metadata can exist for orphaned/deleted imports. Confirm bytes are present.
         try:
-            from plugins.hydrusnetwork.api import HydrusFileMissingError
+            from .api import HydrusFileMissingError
 
             path_payload = client.get_file_path(h)
             if isinstance(path_payload, dict) and str(path_payload.get("path") or "").strip():
                 return True
         except Exception as exc:
             try:
-                from plugins.hydrusnetwork.api import HydrusFileMissingError
+                from .api import HydrusFileMissingError
 
                 if isinstance(exc, HydrusFileMissingError):
                     return False
@@ -1245,7 +1245,7 @@ class HydrusStoreOperations:
                 """Best-effort URL search by scanning Hydrus metadata with include_file_url=True."""
 
                 try:
-                    from plugins.hydrusnetwork.api import generate_hydrus_url_variants
+                    from .api import generate_hydrus_url_variants
                 except Exception:
                     generate_hydrus_url_variants = None  # type: ignore[assignment]
 
@@ -1340,7 +1340,7 @@ class HydrusStoreOperations:
                         self._has_url_predicate = True
                     except Exception as exc:
                         try:
-                            from plugins.hydrusnetwork.api import HydrusRequestError
+                            from .api import HydrusRequestError
 
                             if isinstance(exc, HydrusRequestError) and getattr(exc, "status", None) == 400:
                                 self._has_url_predicate = False
@@ -2127,7 +2127,7 @@ class HydrusStoreOperations:
 
         except Exception as exc:
             try:
-                from plugins.hydrusnetwork.api import is_invalid_tag_query_error
+                from .api import is_invalid_tag_query_error
 
                 if is_invalid_tag_query_error(exc):
                     detail = str(getattr(exc, "message", "") or exc).strip()
@@ -2872,7 +2872,7 @@ class HydrusStoreOperations:
         local = payload.get("local_tags") if isinstance(payload, dict) else None
         if not isinstance(local, list):
             return rows
-        from plugins.hydrusnetwork.api import normalize_hydrus_service_key
+        from .api import normalize_hydrus_service_key
 
         for item in local:
             if not isinstance(item, dict):
@@ -3216,7 +3216,7 @@ class HydrusStoreOperations:
             return []
 
         try:
-            from plugins.hydrusnetwork.api import HydrusRequestSpec, generate_hydrus_url_variants
+            from .api import HydrusRequestSpec, generate_hydrus_url_variants
         except Exception:
             return []
 
@@ -3380,7 +3380,7 @@ class HydrusStoreOperations:
             try:
                 return client.get_url_info(u)  # type: ignore[attr-defined]
             except Exception:
-                from plugins.hydrusnetwork.api import HydrusRequestSpec
+                from .api import HydrusRequestSpec
 
                 spec = HydrusRequestSpec(
                     method="GET",

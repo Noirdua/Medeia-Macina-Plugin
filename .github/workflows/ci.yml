@@ -1,0 +1,48 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Medeia-Macina-Plugin
+      - uses: actions/checkout@v4
+        with:
+          repository: Noirdua/medeia-macina-api
+          path: medeia-macina-api
+      - uses: actions/checkout@v4
+        with:
+          repository: Noirdua/Medeia-Macina-cli
+          path: Medeia-Macina
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: medeia-macina-api/pyproject.toml
+      - name: Install API and test dependencies
+        working-directory: medeia-macina-api
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[cli]" pytest
+      - name: Validate plugin catalog directly
+        working-directory: medeia-macina-api
+        run: python -m PluginCore.validate ../Medeia-Macina-Plugin
+      - name: Install plugins into API plugins/ for full pytest
+        working-directory: medeia-macina-api
+        run: |
+          for d in ../Medeia-Macina-Plugin/*/; do
+            name=$(basename "$d")
+            [ "$name" = "tests" ] && continue
+            [ -e "plugins/$name" ] || cp -r "$d" plugins/
+          done
+      - name: Run plugin tests
+        working-directory: Medeia-Macina-Plugin
+        env:
+          MEDEIA_API_ROOT: ${{ github.workspace }}/medeia-macina-api
+          MEDEIA_MACINA_ROOT: ${{ github.workspace }}/Medeia-Macina
+          PYTHONPATH: ${{ github.workspace }}/medeia-macina-api:${{ github.workspace }}/Medeia-Macina
+        run: python -m pytest -q tests

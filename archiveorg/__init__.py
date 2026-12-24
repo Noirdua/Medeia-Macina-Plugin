@@ -6,8 +6,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from PluginCore.base import Plugin
-from plugins.archiveorg._common import plugin_config_entry
-from plugins.archiveorg.ia import (
+from ._common import plugin_config_entry
+from .ia import (
     InternetArchiveOps,
     extract_identifier,
     is_details_url,
@@ -15,7 +15,7 @@ from plugins.archiveorg.ia import (
     list_download_files,
     maybe_show_formats_table,
 )
-from plugins.archiveorg.openlibrary import (
+from .openlibrary import (
     OpenLibraryOps,
     _create_archive_session,
     _looks_like_isbn,
@@ -40,6 +40,7 @@ _OL_VIEWS = {
 
 class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
     PLUGIN_NAME = "archiveorg"
+    PLUGIN_DEPENDS = ("metadata_plus",)
     PLUGIN_VERSION = "1.0.0"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Internet Archive and Open Library search, borrow, and download."
@@ -394,7 +395,7 @@ class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
         return InternetArchiveOps.search(self, raw_query, limit, filters, **kwargs)
 
     def _probe_openlibrary_edition(self, session: Any, edition_id: str, raw_url: str) -> Dict[str, Any]:
-        from plugins.archiveorg.openlibrary import (
+        from .openlibrary import (
             _check_lendable,
             _extract_archive_candidates,
             _resolve_archive_id,
@@ -571,7 +572,7 @@ class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
         editions_list: List[Dict[str, Any]] = []
         try:
             from concurrent import futures as _futures
-            from plugins.archiveorg.openlibrary import _LANGUAGE_CODE_TO_NAME, _fetch_work_editions
+            from .openlibrary import _LANGUAGE_CODE_TO_NAME, _fetch_work_editions
 
             raw_editions: Dict[str, Dict[str, Any]] = {}
             if works_keys:
@@ -720,7 +721,7 @@ class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
         }
 
     def _probe_openlibrary_work(self, session: Any, work_id: str, raw_url: str) -> Dict[str, Any]:
-        from plugins.archiveorg.openlibrary import _fetch_work_editions
+        from .openlibrary import _fetch_work_editions
 
         try:
             response = session.get(f"https://openlibrary.org/works/{work_id}.json", timeout=12)
@@ -791,7 +792,7 @@ class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
             or "/services/loans/" in low_path
         )
         if self._is_openlibrary_url(raw) or host.endswith("openlibrary.org"):
-            from plugins.archiveorg.openlibrary import edition_id_from_url
+            from .openlibrary import edition_id_from_url
 
             edition_id = edition_id_from_url(raw)
             if not edition_id and len(parts) >= 2 and parts[0].lower() in {"books", "borrow"}:
@@ -810,7 +811,7 @@ class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
                     pass
         if borrowish or self._is_openlibrary_url(raw):
             try:
-                from plugins.archiveorg.openlibrary import _archive_id_from_url
+                from .openlibrary import _archive_id_from_url
 
                 archive_id = _archive_id_from_url(raw)
             except Exception:
@@ -841,7 +842,7 @@ class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
         return InternetArchiveOps.download(self, result, output_dir)
 
     def _archive_quality_override_from_parsed(self, parsed: Any) -> Optional[int]:
-        from plugins.archiveorg.openlibrary import _QUALITY_TO_ARCHIVE_SCALE
+        from .openlibrary import _QUALITY_TO_ARCHIVE_SCALE
 
         query = ""
         if isinstance(parsed, dict):
@@ -879,7 +880,7 @@ class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
         raw = str(url or "").strip()
         if progress_callback is None and progress is not None:
             try:
-                from plugins.archiveorg.openlibrary import _build_pipeline_progress_callback
+                from .openlibrary import _build_pipeline_progress_callback
 
                 label = extract_identifier(raw) or "archive.org"
                 progress_callback = _build_pipeline_progress_callback(progress, label)

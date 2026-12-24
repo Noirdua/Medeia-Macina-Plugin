@@ -2,8 +2,20 @@ from __future__ import annotations
 
 from typing import Any, Optional, Tuple
 
-import paramiko
-from scp import SCPClient
+def require_paramiko() -> Any:
+    try:
+        import paramiko
+    except ImportError as exc:
+        raise RuntimeError("SCP plugin requires the optional 'paramiko' package. Install it with: pip install paramiko scp") from exc
+    return paramiko
+
+
+def _require_scp_client() -> Any:
+    try:
+        from scp import SCPClient
+    except ImportError as exc:
+        raise RuntimeError("SCP plugin requires the optional 'scp' package. Install it with: pip install paramiko scp") from exc
+    return SCPClient
 
 
 def connect_ssh(
@@ -16,8 +28,9 @@ def connect_ssh(
     allow_agent: bool,
     look_for_keys: bool,
     overrides: Optional[dict[str, Any]] = None,
-) -> paramiko.SSHClient:
+) -> Any:
     settings = dict(overrides or {})
+    paramiko = require_paramiko()
     client = paramiko.SSHClient()
     client.load_system_host_keys()
     client.set_missing_host_key_policy(paramiko.WarningPolicy())
@@ -39,6 +52,7 @@ def open_sftp(ssh: Any) -> Any:
 
 
 def open_scp(ssh: Any) -> Any:
+    SCPClient = _require_scp_client()
     return SCPClient(ssh.get_transport())
 
 

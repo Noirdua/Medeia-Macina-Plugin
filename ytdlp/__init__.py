@@ -630,7 +630,7 @@ class ytdlp(TablePluginMixin, Plugin):
             # Prefer domains parsed from each extractor's _VALID_URL: this catches
             # alternate hosts such as x.com/t.co for the twitter extractor, which
             # IE_NAME alone ("twitter") would miss.
-            from plugins.ytdlp.tooling import _build_supported_domains
+            from .tooling import _build_supported_domains
 
             for domain in _build_supported_domains():
                 if cls._valid_domain(domain):

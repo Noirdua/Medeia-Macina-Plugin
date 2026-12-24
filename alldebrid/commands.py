@@ -5,7 +5,7 @@ from urllib.parse import unquote, urlparse
 
 from SYS.cmdlet_spec import Cmdlet, CmdletArg
 
-from plugins.alldebrid.api import convert_link_with_debrid
+from .api import convert_link_with_debrid
 
 CMDLET = Cmdlet(
     name="unlock-link",

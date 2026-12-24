@@ -13,7 +13,7 @@ from API.HTTP import PageResponse, PageSession, download_direct_file
 from PluginCore.base import SearchResult
 from SYS.utils import sanitize_filename, unique_path
 from SYS.logger import log
-from plugins.archiveorg._common import archive_credentials, plugin_config_entry
+from ._common import archive_credentials, plugin_config_entry
 
 # Helper for download-file: render selectable formats for a details URL.
 def maybe_show_formats_table(
@@ -692,7 +692,7 @@ class InternetArchiveOps:
 
     def _download_via_openlibrary(self, url: str, output_dir: Path) -> Optional[Dict[str, Any]]:
         try:
-            from plugins.archiveorg.openlibrary import OpenLibraryOps
+            from .openlibrary import OpenLibraryOps
         except Exception as ext:
             log(f"[archive.org] OpenLibrary borrow helper unavailable: {ext}", file=sys.stderr)
             return None
@@ -759,7 +759,7 @@ class InternetArchiveOps:
             return None
 
         try:
-            from plugins.archiveorg.openlibrary import OpenLibraryOps
+            from .openlibrary import OpenLibraryOps
         except Exception as exc:
             log(f"[archive.org] Archive auth helper unavailable: {exc}", file=sys.stderr)
             return None

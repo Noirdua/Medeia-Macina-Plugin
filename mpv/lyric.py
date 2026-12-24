@@ -40,7 +40,7 @@ from urllib.parse import parse_qs, unquote, urlencode
 from urllib.request import Request, urlopen
 from urllib.parse import urlparse
 
-from plugins.mpv.mpv_ipc import MPV, MPVIPCClient
+from .mpv_ipc import MPV, MPVIPCClient
 
 _TIMESTAMP_RE = re.compile(r"\[(?P<m>\d+):(?P<s>\d{2})(?:\.(?P<frac>\d{1,3}))?\]")
 _OFFSET_RE = re.compile(r"^\[offset:(?P<ms>[+-]?\d+)\]$", re.IGNORECASE)
