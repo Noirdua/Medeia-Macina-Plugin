@@ -1,6 +1,8 @@
 # Medeia-Macina-Plugin
 
-Plugin catalog for [Medeia-Macina](https://github.com/Noirdua/Medeia-Macina). The app installs from this git repo with `.plugin`.
+Plugin catalog for Medeia Macina. The app installs from this git repo with `.plugin`.
+
+Medeia Macina is split into an API server ([medeia-macina-api](https://github.com/Noirdua/medeia-macina-api)), a CLI, and a GUI. Plugins are installed into the API's `plugins/` directory (or a directory on `MEDEIA_PLUGIN_PATH`); one plugin folder then works in the HTTP API, CLI, and GUI through the API's `/catalog`.
 
 ## Install in the app
 
@@ -36,4 +38,4 @@ Required on the Plugin class:
 
 Extra commands must be a `Cmdlet` in `commands.py` with `summary`, `usage`, `examples`, and `detail` so `.help <command>` works. Example: `unlock-link` on AllDebrid.
 
-Authoring details: the app repo `docs/plugin_guide.md`. Validate with `python -m PluginCore.validate`.
+Authoring details: the [Medeia Macina Plugin Guide & Tutorial](https://github.com/Noirdua/medeia-macina-api/blob/main/docs/plugin_guide.md). Validate with `python -m PluginCore.validate`.
