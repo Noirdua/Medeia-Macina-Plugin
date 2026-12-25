@@ -2947,6 +2947,28 @@ class HydrusStoreOperations:
                     )
         return did_any
 
+    def _ensure_title_current(self, file_hash: str, title_tag: str, *, service_name: str = "my tags") -> None:
+        from SYS.tag_ops import normalize_stored_tag
+
+        wanted = normalize_stored_tag(title_tag)
+        if not wanted.startswith("title:"):
+            return
+        try:
+            existing, _src = self.get_tag(file_hash)
+        except Exception:
+            existing = []
+        current = {str(tag).strip().lower() for tag in existing or [] if str(tag).strip()}
+        if wanted.lower() in current:
+            return
+        client = self._client
+        service_key = self._get_service_key(service_name)
+        if client is None or not service_key:
+            return
+        try:
+            client.mutate_tags_by_key(file_hash, service_key, add_tags=[wanted])
+        except Exception as exc:
+            debug(f"{self._log_prefix()} ensure title current failed: {exc}")
+
     def add_tag(self, file_identifier: str, tags: List[str], **kwargs: Any) -> bool:
         """Add tags to a Hydrus file."""
         try:
@@ -2997,6 +3019,7 @@ class HydrusStoreOperations:
                     existing_tags=existing_tags,
                 )
                 incoming_tags = [t for t in incoming_tags if not t.startswith("title:")]
+                self._ensure_title_current(file_hash, title_incoming[-1], service_name=str(service_name))
                 if not incoming_tags:
                     return bool(title_replaced)
             if isinstance(existing_tags, (list, tuple, set)):
