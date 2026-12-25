@@ -570,7 +570,14 @@ function set_state(name, value)
 	local state_event = state['on_' .. name]
 	if state_event then state_event(value) end
 	Elements:trigger('prop_' .. name, value)
+	-- Medeia: publish shuffle so external scripts (playback-mode button) can follow it.
+	if name == 'shuffle' then
+		mp.set_property_native('user-data/medeia/uosc-shuffle', value and true or false)
+	end
 end
+
+-- Medeia: publish the initial shuffle state for external scripts.
+mp.set_property_native('user-data/medeia/uosc-shuffle', state.shuffle and true or false)
 
 function handle_file_end()
 	local resume = false
@@ -960,6 +967,11 @@ bind_command('open-file', open_open_file_menu)
 bind_command('shuffle', function()
 	set_state('shuffle', not state.shuffle)
 	mp.osd_message(state.shuffle and t('Shuffle ON') or t('Shuffle OFF'))
+end)
+-- Medeia: allow external scripts to set uosc shuffle explicitly.
+mp.register_script_message('set-shuffle', function(value)
+	local text = tostring(value or ''):lower()
+	set_state('shuffle', text == 'yes' or text == 'true' or text == '1')
 end)
 bind_command('items', function()
 	if state.has_playlist then
