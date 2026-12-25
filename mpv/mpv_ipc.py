@@ -976,11 +976,11 @@ class MPV:
             cmd.append(f"--sub-fonts-dir={font_dir_text}")
 
         # uosc and other scripts are expected to be auto-loaded from portable_config/scripts.
-        # Support both the new flat layout (scripts/uosc/main.lua) and the legacy
-        # nested layout with a scripts/uosc.lua loader shim.
+        # uosc lives at scripts/uosc/main.lua (primary); the legacy nested layout
+        # is kept as a fallback. The old scripts/uosc.lua loader shim was removed:
+        # it claimed the script name "uosc" and broke script-message-to uosc.
         try:
             uosc_candidates = [
-                portable_config_dir / "scripts" / "uosc.lua",
                 portable_config_dir / "scripts" / "uosc" / "main.lua",
                 portable_config_dir / "scripts" / "uosc" / "scripts" / "uosc" / "main.lua",
             ]
