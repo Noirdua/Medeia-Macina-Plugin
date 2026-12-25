@@ -8,6 +8,7 @@ and re-applies the managed settings if the updater overwrites them.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -39,6 +40,59 @@ def _read_key_values(text: str) -> Dict[str, str]:
     return values
 
 
+_PLAYBACK_MODE_CONTROL = "button:medeia-playback-mode"
+# A bare `shuffle` control token: comma-delimited, ignoring commas inside <...> conditions.
+_BARE_SHUFFLE_TOKEN = re.compile(r"^(\s*)shuffle(\s*)$")
+
+
+def _split_control_tokens(value: str) -> List[str]:
+    """Split a uosc controls= value on commas that are outside <...> conditions."""
+    tokens: List[str] = []
+    depth = 0
+    current: List[str] = []
+    for ch in value:
+        if ch == "<":
+            depth += 1
+        elif ch == ">" and depth:
+            depth -= 1
+        if ch == "," and depth == 0:
+            tokens.append("".join(current))
+            current = []
+            continue
+        current.append(ch)
+    tokens.append("".join(current))
+    return tokens
+
+
+def migrate_shuffle_control(text: str) -> str:
+    """Replace a bare `shuffle` token in controls= lines with the playback-mode button.
+
+    Idempotent: lines already using `button:medeia-playback-mode` and every other
+    line are returned unchanged (including original line endings).
+    """
+    out: List[str] = []
+    for raw_line in str(text or "").splitlines(keepends=True):
+        body = raw_line.rstrip("\r\n")
+        ending = raw_line[len(body):]
+        stripped = body.lstrip()
+        if stripped.startswith("#") or "=" not in body:
+            out.append(raw_line)
+            continue
+        key, value = body.split("=", 1)
+        if key.strip() != "controls":
+            out.append(raw_line)
+            continue
+        tokens = _split_control_tokens(value)
+        changed = False
+        for i, token in enumerate(tokens):
+            match = _BARE_SHUFFLE_TOKEN.match(token)
+            if match:
+                tokens[i] = f"{match.group(1)}{_PLAYBACK_MODE_CONTROL}{match.group(2)}"
+                changed = True
+        out.append(f"{key}={','.join(tokens)}{ending}" if changed else raw_line)
+    return "".join(out)
+
+
 def sync_medeia_uosc_config(portable_config_dir: Path) -> Optional[Path]:
     """Restore missing Medeia uosc overrides without clobbering other user settings."""
     portable_config_dir = Path(portable_config_dir)
@@ -54,6 +108,11 @@ def sync_medeia_uosc_config(portable_config_dir: Path) -> Optional[Path]:
             return dst
         current_text = dst.read_text(encoding="utf-8", errors="replace")
         if _MEDEIA_UOSC_MARKER in current_text:
+            # Medeia controls are present, but an older install may still carry the
+            # bare `shuffle` toggle. Upgrade just that token to the playback-mode button.
+            migrated = migrate_shuffle_control(current_text)
+            if migrated != current_text:
+                dst.write_text(migrated, encoding="utf-8")
             return dst
         template_values = _read_key_values(template_text)
         managed = {

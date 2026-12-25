@@ -86,7 +86,7 @@ end
 
 local M = {}
 
-    local MEDEIA_LUA_VERSION = '2026-12-12.1'
+    local MEDEIA_LUA_VERSION = '2026-12-24.1'
 local MEDEIA_HELPER_MIN_VERSION = '2026-03-23.1'
 
 -- Expose a tiny breadcrumb for debugging which script version is loaded.
@@ -7972,6 +7972,7 @@ function M.show_menu()
         },
     })
     table.insert(items, { separator = true })
+    table.insert(items, { title = "About", hint = "v" .. MEDEIA_LUA_VERSION, value = { 'script-message', 'medios-about-menu' }, icon = 'info' })
     table.insert(items, { title = "Quit", value = "quit" })
 
     _lua_log('[MENU] Built ' .. #items .. ' menu items')
@@ -8289,6 +8290,39 @@ mp.register_script_message('medeia-vo-cycle', function()
 end)
 mp.register_script_message('medeia-vo-compat', function()
     M._apply_compat_vo_mode('script-message')
+end)
+
+-- About submenu: shows the installed Medeia Lua UI version so it can be compared
+-- with the plugin version, plus whether the playback-mode script is loaded.
+function M.show_about_menu()
+    local ok_mode, playback_mode = pcall(mp.get_property_native, 'user-data/medeia/playback-mode')
+    local playback_hint = 'not loaded'
+    if ok_mode and playback_mode ~= nil and trim(tostring(playback_mode)) ~= '' then
+        playback_hint = tostring(playback_mode)
+    end
+
+    local ok_dir, config_dir = pcall(mp.command_native, { 'expand-path', '~~/' })
+    local config_hint = (ok_dir and config_dir ~= nil and tostring(config_dir) ~= '') and tostring(config_dir) or 'unknown'
+
+    local menu_data = {
+        type = 'medeia-about-menu',
+        title = 'About Medeia Macina',
+        items = {
+            { title = 'Plugin / Lua UI Version', hint = 'v' .. MEDEIA_LUA_VERSION, icon = 'info', selectable = false },
+            { title = 'Playback Mode', hint = playback_hint, icon = 'repeat', selectable = false },
+            { title = 'Config Directory', hint = config_hint, icon = 'folder', selectable = false },
+            { separator = true },
+            { title = 'Back', icon = 'arrow_back', value = { 'script-message', 'medios-show-menu' } },
+        },
+    }
+
+    if not M._open_uosc_menu(menu_data, 'about-menu') then
+        mp.osd_message('Medeia Macina v' .. MEDEIA_LUA_VERSION, 3)
+    end
+end
+
+mp.register_script_message('medios-about-menu', function()
+    M.show_about_menu()
 end)
 
 -- Script message handler for input.conf routing (right-click via input.conf)
