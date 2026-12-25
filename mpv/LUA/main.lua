@@ -86,7 +86,7 @@ end
 
 local M = {}
 
-    local MEDEIA_LUA_VERSION = '2026-12-24.1'
+    local MEDEIA_LUA_VERSION = '2026-12-25.1'
 local MEDEIA_HELPER_MIN_VERSION = '2026-03-23.1'
 
 -- Expose a tiny breadcrumb for debugging which script version is loaded.
@@ -463,7 +463,6 @@ local function ensure_uosc_loaded()
     local uosc_candidates = {
         'scripts/uosc/main.lua',
         'scripts/uosc/scripts/uosc/main.lua',
-        'scripts/uosc.lua',
     }
     for _, candidate in ipairs(uosc_candidates) do
         pcall(function()

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MPV = ROOT / "mpv"
 CONFIG = MPV / "portable_config"
 MAIN_LUA = MPV / "LUA" / "main.lua"
-NEW_VERSION = "2026-12-24.1"
+NEW_VERSION = "2026-12-25.1"
 
 _spec = importlib.util.spec_from_file_location("medeia_mpv_uosc_support", MPV / "uosc_support.py")
 assert _spec is not None and _spec.loader is not None
@@ -125,3 +125,20 @@ def test_about_menu_is_wired() -> None:
     assert "'not loaded'" in about
     assert "'Config Directory'" in about and "'expand-path', '~~/'" in about
     assert "'Back'" in about and "'medios-show-menu'" in about
+
+
+def test_broken_uosc_loader_shim_is_removed() -> None:
+    """scripts/uosc.lua claimed the script name 'uosc' and pointed at a missing
+    nested path, so the real uosc loaded as 'uosc2' and menu messages broke."""
+    scripts = CONFIG / "scripts"
+    assert not (scripts / "uosc.lua").exists()
+    assert (scripts / "uosc" / "main.lua").is_file()
+
+
+def test_uosc_loader_candidates_skip_removed_shim() -> None:
+    ipc_src = (MPV / "mpv_ipc.py").read_text(encoding="utf-8")
+    lua_src = MAIN_LUA.read_text(encoding="utf-8")
+    assert '"scripts" / "uosc.lua"' not in ipc_src
+    assert "'scripts/uosc.lua'" not in lua_src
+    assert 'portable_config_dir / "scripts" / "uosc" / "main.lua"' in ipc_src
+    assert "'scripts/uosc/main.lua'" in lua_src

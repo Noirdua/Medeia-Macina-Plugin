@@ -14,7 +14,7 @@ __all__ = [
 class Mpv(Plugin):
     PLUGIN_NAME = "mpv"
     PLUGIN_DEPENDS = ("ytdlp",)
-    PLUGIN_VERSION = "2026-12-24.1"
+    PLUGIN_VERSION = "2026-12-25.1"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Play media in mpv with Medeia Lua UI, playlists, and pipeline helper."
     PLUGIN_ALIASES = (".mpv", ".pipe")

@@ -152,8 +152,8 @@ local function push_button(mode)
 		tooltip = info.tooltip,
 		command = 'script-message medeia-playback-mode-cycle',
 	})
-	-- Broadcast: the bundled uosc.lua shim can occupy the script name 'uosc'
-	-- (the real uosc then loads as 'uosc2'), so broadcast to every script.
+	-- Broadcast to every script so the button update reaches uosc regardless of
+	-- the script name it was loaded under.
 	mp.commandv('script-message', 'set-button', BUTTON_NAME, payload)
 end
 
