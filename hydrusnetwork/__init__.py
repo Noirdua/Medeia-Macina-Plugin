@@ -60,7 +60,7 @@ class HydrusNetwork(Plugin):
     PLUGIN_ALIASES = ("hydrus",)
     PLUGIN_DESCRIPTION = "Connects to HydrusNetwork API enabled servers."
     PLUGIN_AUTHOR = "medeia"
-    PLUGIN_VERSION = "1.0.0"
+    PLUGIN_VERSION = "1.0.1"
     URL = ("hydrus://",)
     EXPOSE_AS_FILE_PROVIDER = True
     MULTI_INSTANCE = True
@@ -540,6 +540,12 @@ class HydrusNetwork(Plugin):
         self.last_search_total = max(total_matches, len(results))
         if not results and errors and successful_backends == 0:
             raise RuntimeError("Hydrus search failed: " + "; ".join(errors))
+        if successful_backends == 0 and not errors:
+            # No usable backend ran at all (e.g. missing API key). Say why instead
+            # of silently returning an empty result list.
+            unavailable = self._no_search_backend_error(target_store)
+            if unavailable:
+                raise RuntimeError(unavailable)
         return results
 
     def upload(self, file_path: str, **kwargs: Any) -> str:
@@ -1113,6 +1119,73 @@ class HydrusNetwork(Plugin):
         except Exception:
             return None
         return None
+
+    def _no_search_backend_error(self, target_store: str) -> Optional[str]:
+        """Explain why a search found no usable Hydrus backend, or None if unknown."""
+        from SYS.utils import split_instance_names
+
+        entries = dict(self._configured_store_entries())
+        lookup = self._configured_store_lookup()
+        target = str(target_store or "").strip()
+        requested = split_instance_names(target) if target else []
+        plugin_aliases = {str(self.name or "").strip().lower(), "hydrus", "hydrusnetwork"}
+        if requested and all(name.lower() in plugin_aliases for name in requested):
+            requested = []
+
+        def _missing_key(entry: Dict[str, Any]) -> bool:
+            return bool(str(entry.get("URL") or "").strip()) and not str(entry.get("API") or "").strip()
+
+        def _usable(entry: Dict[str, Any]) -> bool:
+            return bool(str(entry.get("URL") or "").strip()) and bool(str(entry.get("API") or "").strip())
+
+        def _key_message(names: List[str]) -> str:
+            if len(names) == 1:
+                return f"Hydrus instance '{names[0]}' is missing an API key. Add it in Plugin Settings."
+            return (
+                f"Hydrus instances ({', '.join(names)}) are missing API keys. "
+                "Add them in Plugin Settings."
+            )
+
+        if requested:
+            unknown: List[str] = []
+            known: List[Tuple[str, Dict[str, Any]]] = []
+            for name in requested:
+                hit = lookup.get(name.lower())
+                if hit is None:
+                    unknown.append(name)
+                else:
+                    known.append(hit)
+            if unknown:
+                if len(unknown) == 1:
+                    return (
+                        f"Unknown Hydrus instance '{unknown[0]}'. "
+                        "Check your configured instances in Plugin Settings."
+                    )
+                return (
+                    f"Unknown Hydrus instances ({', '.join(unknown)}). "
+                    "Check your configured instances in Plugin Settings."
+                )
+            if any(_usable(entry) for _name, entry in known):
+                return None
+            keyless = [name for name, entry in known if _missing_key(entry)]
+            if keyless:
+                return _key_message(keyless)
+            names = [name for name, _entry in known]
+            if len(names) == 1:
+                return f"Hydrus instance '{names[0]}' is missing a URL. Add it in Plugin Settings."
+            return f"Hydrus instances ({', '.join(names)}) are missing a URL. Add them in Plugin Settings."
+
+        if not entries:
+            return "No Hydrus Network instances are configured. Add one in Plugin Settings."
+        if any(_usable(entry) for entry in entries.values()):
+            return None
+        keyless = [name for name, entry in entries.items() if _missing_key(entry)]
+        if keyless:
+            return _key_message(keyless)
+        names = list(entries)
+        if len(names) == 1:
+            return f"Hydrus instance '{names[0]}' is missing a URL. Add it in Plugin Settings."
+        return f"Hydrus instances ({', '.join(names)}) are missing a URL. Add them in Plugin Settings."
 
     def iter_backends(self, store_name: Optional[str] = None) -> Iterable[Tuple[str, Any]]:
         from SYS.utils import split_instance_names
