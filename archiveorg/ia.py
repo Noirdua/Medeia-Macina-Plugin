@@ -1104,8 +1104,6 @@ class InternetArchiveOps:
                 "height": 0,
                 "abr": 0,
             })
-            if len(rows) >= 200:
-                break
 
         kind_order = {"text": 0, "image": 1, "audio": 2, "video": 3, "muxed": 4, "file": 5}
         if requested_filename:
