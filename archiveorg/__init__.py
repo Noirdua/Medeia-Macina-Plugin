@@ -41,7 +41,7 @@ _OL_VIEWS = {
 class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
     PLUGIN_NAME = "archiveorg"
     PLUGIN_DEPENDS = ("metadata_plus",)
-    PLUGIN_VERSION = "1.0.0"
+    PLUGIN_VERSION = "1.0.1"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Internet Archive and Open Library search, borrow, and download."
     PLUGIN_ALIASES = (
@@ -717,6 +717,7 @@ class ArchiveOrg(OpenLibraryOps, InternetArchiveOps, Plugin):
             "editions": editions_list,
             "borrowable": borrowable,
             "media_type": "book",
+            "selection_mode": "multiple" if len(formats) > 1 else "single",
             "warning": " ".join(warnings),
         }
 
