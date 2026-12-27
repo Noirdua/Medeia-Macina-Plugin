@@ -1194,6 +1194,9 @@ class InternetArchiveOps:
             "borrowable": borrowable,
             "media_type": mediatype,
             "warning": " ".join(warnings),
+            # Each row is a distinct file of the item (e.g. separate audio
+            # recordings), so the GUI may offer multi-select / Download all.
+            "selection_mode": "multiple" if len(rows) > 1 else "single",
         }
 
     def download_url(self, url: str, output_dir: Path) -> Optional[Any]:
