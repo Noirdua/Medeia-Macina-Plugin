@@ -1713,6 +1713,7 @@ def _queue_items(
     start_opts: Optional[Dict[str,
                               Any]] = None,
     wait: bool = True,
+    append_play: bool = False,
 ) -> bool:
     """Queue items to MPV, starting it if necessary.
 
@@ -1720,6 +1721,10 @@ def _queue_items(
         items: List of items to queue
         clear_first: If True, the first item will replace the current playlist
         wait: If True, wait for MPV to acknowledge the loadfile command.
+        append_play: If True (and not replacing), queued items use mpv's
+            append-play flag: they are appended to the existing playlist
+            without interrupting whatever is playing, and playback starts
+            automatically when mpv is idle/empty.
 
     Returns:
         True if MPV was started, False if items were queued via IPC.
@@ -1950,7 +1955,7 @@ def _queue_items(
             else:
                 target_to_send = target
 
-            mode = "append"
+            mode = "append-play" if append_play else "append"
             if clear_first and i == 0:
                 mode = "replace"
 

@@ -11,10 +11,33 @@ __all__ = [
 ]
 
 
+
+def _wants_replace(body: dict) -> bool:
+    """True when the request explicitly asks to replace the mpv playlist."""
+    value = body.get("replace")
+    if isinstance(value, str):
+        if value.strip().lower() in ("1", "true", "yes", "on"):
+            return True
+    elif value:
+        return True
+    return str(body.get("mode") or "").strip().lower() == "replace"
+
+
+def _call_play(func, *args, **kwargs):
+    """Call an API play helper, tolerating an older API without a replace keyword."""
+    try:
+        return func(*args, **kwargs)
+    except TypeError:
+        if "replace" not in kwargs:
+            raise
+        kwargs.pop("replace", None)
+        return func(*args, **kwargs)
+
+
 class Mpv(Plugin):
     PLUGIN_NAME = "mpv"
     PLUGIN_DEPENDS = ("ytdlp",)
-    PLUGIN_VERSION = "2026-12-25.1"
+    PLUGIN_VERSION = "2026-12-28.1"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Play media in mpv with Medeia Lua UI, playlists, and pipeline helper."
     PLUGIN_ALIASES = (".mpv", ".pipe")
@@ -74,18 +97,26 @@ class Mpv(Plugin):
         )
 
         raw_target = str(body.get("path") or "").strip()
+        # "Play with mpv" appends to the running mpv playlist (append-play).
+        # A caller can still ask for the old behaviour with "replace": true
+        # (or "mode": "replace").
+        play_kwargs: dict = {}
+        if _wants_replace(body):
+            play_kwargs["replace"] = True
         if raw_target.lower().startswith(("http://", "https://")):
             if not is_mpv_media_url(raw_target):
                 return 400, {"ok": False, "error": "URL is not an mpv-compatible media URL."}
-            return 200, play_mpv_url(
+            return 200, _call_play(
+                play_mpv_url,
                 raw_target,
                 title=str(body.get("title") or ""),
                 instance=str(body.get("instance") or body.get("store") or ""),
                 file_hash=str(body.get("hash") or ""),
+                **play_kwargs,
             )
         target = resolve_view_file(raw_target)
         if target is None:
             return 404, {"ok": False, "error": "File not found or outside allowed media folders."}
         if not is_mpv_media_file(target):
             return 400, {"ok": False, "error": "Not an mpv-compatible media file."}
-        return 200, play_mpv_file(target, title=str(body.get("title") or ""))
+        return 200, _call_play(play_mpv_file, target, title=str(body.get("title") or ""), **play_kwargs)
