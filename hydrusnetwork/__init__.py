@@ -60,7 +60,7 @@ class HydrusNetwork(Plugin):
     PLUGIN_ALIASES = ("hydrus",)
     PLUGIN_DESCRIPTION = "Connects to HydrusNetwork API enabled servers."
     PLUGIN_AUTHOR = "medeia"
-    PLUGIN_VERSION = "1.0.1"
+    PLUGIN_VERSION = "1.0.2"
     URL = ("hydrus://",)
     EXPOSE_AS_FILE_PROVIDER = True
     MULTI_INSTANCE = True
@@ -490,10 +490,15 @@ class HydrusNetwork(Plugin):
         query: str,
         limit: int = 50,
         filters: Optional[Dict[str, Any]] = None,
+        offset: int = 0,
         **kwargs: Any,
     ) -> List[SearchResult]:
         _ = kwargs
         max_results = max(0, int(limit or 0))
+        try:
+            start_offset = max(0, int(offset or (filters or {}).get("offset") or 0))
+        except Exception:
+            start_offset = 0
         self.last_search_total = 0
         if max_results <= 0:
             return []
@@ -503,6 +508,7 @@ class HydrusNetwork(Plugin):
             target_store = ""
         results: List[SearchResult] = []
         total_matches = 0
+        skip_remaining = start_offset
         errors: List[str] = []
         successful_backends = 0
         for store_name, backend in self.iter_backends(target_store or None):
@@ -515,12 +521,20 @@ class HydrusNetwork(Plugin):
                     print(f"[hydrusnetwork] search failed for {store_name}: {exc}", file=sys.stderr)
                     errors.append(f"{store_name}: {exc}")
                     continue
+                successful_backends += 1
                 backend_total = getattr(backend, "_last_search_total", None)
                 if isinstance(backend_total, (int, float)):
                     total_matches += int(backend_total)
                 continue
             try:
-                rows = backend.search(query, limit=remaining) or []
+                if skip_remaining > 0:
+                    try:
+                        rows = backend.search(query, limit=remaining, offset=skip_remaining) or []
+                    except TypeError:
+                        all_rows = backend.search(query, limit=remaining + skip_remaining) or []
+                        rows = all_rows[skip_remaining : skip_remaining + remaining]
+                else:
+                    rows = backend.search(query, limit=remaining) or []
             except Exception as exc:
                 print(f"[hydrusnetwork] search failed for {store_name}: {exc}", file=sys.stderr)
                 errors.append(f"{store_name}: {exc}")
@@ -528,9 +542,12 @@ class HydrusNetwork(Plugin):
             successful_backends += 1
             backend_total = getattr(backend, "_last_search_total", None)
             if isinstance(backend_total, (int, float)):
-                total_matches += int(backend_total)
+                store_total = int(backend_total)
             else:
-                total_matches += len(rows)
+                store_total = len(rows)
+            total_matches += store_total
+            if skip_remaining > 0:
+                skip_remaining = max(0, skip_remaining - store_total)
             for row in rows:
                 if len(results) >= max_results:
                     break
