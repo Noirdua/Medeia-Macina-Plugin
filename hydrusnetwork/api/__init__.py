@@ -1151,6 +1151,23 @@ class HydrusNetwork:
     def get_services(self) -> dict[str, Any]:
         return self._get("/get_services")
 
+    def search_tags(
+        self,
+        search: str,
+        *,
+        tag_service_key: Optional[str] = None,
+        tag_display_type: str = "display",
+    ) -> dict[str, Any]:
+        """Search the Hydrus tag index via GET /add_tags/search_tags."""
+        query: dict[str, Any] = {
+            "search": str(search or ""),
+            "tag_display_type": str(tag_display_type or "display"),
+        }
+        if tag_service_key:
+            query["tag_service_key"] = str(tag_service_key)
+        result = self._get("/add_tags/search_tags", query=query)
+        return result if isinstance(result, dict) else {}
+
     def search_files(
         self,
         tags: Sequence[Any],
