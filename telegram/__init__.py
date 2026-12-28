@@ -116,6 +116,14 @@ def _parse_telegram_message_url(url: str) -> Tuple[str, int]:
             raise ValueError(f"Invalid Telegram /c/ URL: {url}")
         chat = f"c:{parts[1]}"
         msg_raw = parts[2]
+        rest = parts[3:]
+    else:
+        rest = parts[2:]
+
+    # Forum topic links add the topic id before the message id:
+    # t.me/<chat>/<topic>/<msg> and t.me/c/<id>/<topic>/<msg>
+    if rest and re.fullmatch(r"\d+", str(rest[0]).strip()) and re.fullmatch(r"\d+", str(msg_raw).strip()):
+        msg_raw = rest[0]
 
     m = re.fullmatch(r"\d+", str(msg_raw).strip())
     if not m:
@@ -134,7 +142,7 @@ class Telegram(Plugin):
     bot_token=
     """
     PLUGIN_NAME = "telegram"
-    PLUGIN_VERSION = "1.0.0"
+    PLUGIN_VERSION = "1.0.1"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Telegram file search and download."
     PLUGIN_AUTH_KIND = "telegram"
@@ -1630,6 +1638,84 @@ class Telegram(Plugin):
                     pass
 
         return self._run_async_blocking(_download_async())
+
+    def _probe_session_note(self) -> str:
+        """Local-only login hint for probe results (never connects or prompts)."""
+        try:
+            self._credentials()
+        except Exception:
+            return (
+                "Telegram plugin is not configured. Set the API ID and API hash in Plugin Settings, "
+                "then verify the Telegram login before downloading."
+            )
+        try:
+            if not self._has_session():
+                return "Telegram login required. Verify the Telegram login in Plugin Settings before downloading."
+        except Exception:
+            pass
+        return ""
+
+    def probe_url(self, url: str) -> Optional[Dict[str, Any]]:
+        """Describe a Telegram link for the API /probe endpoint.
+
+        Telegram media is fetched through the logged-in Telethon session, so the
+        probe offers a single Telegram download row that points back at the
+        original message URL (the GUI then runs ``file -download -plugin telegram``).
+        """
+        raw = str(url or "").strip()
+        if not _looks_like_telegram_message_url(raw):
+            return None
+
+        base: Dict[str, Any] = {
+            "ok": True,
+            "plugin": "telegram",
+            "download_plugin": "telegram",
+            "title": "",
+            "extractor": "Telegram",
+            "uploader": "",
+            "duration": 0,
+            "url": raw,
+            "playlist": False,
+            "entries": 0,
+            "formats": [],
+            "fields": [],
+            "options": [],
+            "warning": "",
+        }
+
+        try:
+            chat, message_id = _parse_telegram_message_url(raw)
+        except ValueError:
+            base["warning"] = (
+                "This Telegram link does not point at a single post. "
+                "Open the post in Telegram and copy its link (for example https://t.me/<channel>/<post>)."
+            )
+            return base
+
+        private = chat.startswith("c:")
+        chat_label = chat.split(":", 1)[1] if private else chat
+        base["title"] = f"Telegram post {chat_label}/{message_id}"
+        base["uploader"] = chat_label
+        base["fields"] = [
+            {"label": "Chat", "value": (f"private channel {chat_label}" if private else chat_label)},
+            {"label": "Message", "value": str(message_id)},
+        ]
+        base["formats"] = [{
+            "id": f"telegram:{chat}:{message_id}",
+            "label": f"Telegram media from {chat_label}/{message_id}",
+            "url": raw,
+            "format": "Telegram media",
+            "ext": "",
+            "size": 0,
+            "kind": "file",
+            "type_label": "Telegram",
+            "resolution": "",
+            "vcodec": "",
+            "acodec": "",
+            "source": "telegram",
+        }]
+        base["warning"] = self._probe_session_note()
+        return base
 
     def download_url(self, url: str, output_dir: Path) -> Tuple[Path, Dict[str, Any]]:
         """Download a Telegram message URL and return (path, metadata)."""
