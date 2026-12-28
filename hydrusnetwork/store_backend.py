@@ -77,22 +77,66 @@ _STRUCTURED_TAG_START_RE = re.compile(
 )
 
 
+def _split_top_level_commas(text: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    paren_depth = 0
+    for ch in text:
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch == "(":
+            paren_depth += 1
+            buf.append(ch)
+            continue
+        if ch == ")":
+            if paren_depth > 0:
+                paren_depth -= 1
+            buf.append(ch)
+            continue
+        if ch == "," and paren_depth == 0:
+            parts.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
+
 def _split_structured_tag_query(query: Any) -> list[str]:
     text = str(query or "").strip().lower()
     if not text or text == "*":
         return []
 
-    matches = list(_STRUCTURED_TAG_START_RE.finditer(text))
-    if not matches:
+    if not _STRUCTURED_TAG_START_RE.search(text):
         return []
 
     clauses: list[str] = []
-    for index, match in enumerate(matches):
-        start = match.start()
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-        clause = text[start:end].strip().strip(",").strip()
-        if clause:
-            clauses.append(clause)
+    for segment in _split_top_level_commas(text):
+        seg = segment.strip()
+        if not seg:
+            continue
+        matches = list(_STRUCTURED_TAG_START_RE.finditer(seg))
+        if not matches:
+            clauses.append(seg)
+            continue
+        if matches[0].start() > 0:
+            leading = seg[: matches[0].start()].strip().strip(",").strip()
+            if leading:
+                clauses.append(leading)
+        for index, match in enumerate(matches):
+            start = match.start()
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(seg)
+            clause = seg[start:end].strip().strip(",").strip()
+            if clause:
+                clauses.append(clause)
 
     return clauses
 
@@ -188,6 +232,73 @@ def _tags_match_globs(tags: Sequence[Any], globs: Sequence[str]) -> bool:
         if not any(_tag_matches_glob(text, glob) for text in tag_texts):
             return False
     return True
+
+
+def _item_matches_wildcard_globs(title: str, tags: Sequence[Any], globs: Sequence[str]) -> bool:
+    if not globs:
+        return True
+    title_globs = [
+        glob for glob in globs
+        if str(glob).lstrip("-").lower().startswith("title:")
+    ]
+    other_globs = [glob for glob in globs if glob not in title_globs]
+    if other_globs and not _tags_match_globs(tags, other_globs):
+        return False
+    if title_globs:
+        title_value = str(title or "").lower()
+        for glob in title_globs:
+            raw = str(glob or "").lstrip("-")
+            pattern = (raw.split(":", 1)[1] if ":" in raw else raw).strip().lower()
+            if fnmatch.fnmatchcase(title_value, pattern):
+                continue
+            if _tags_match_globs(tags, [glob]):
+                continue
+            return False
+    return True
+
+
+def _broaden_wildcard_tags(tags: Sequence[str]) -> list[str]:
+    """Replace leading/infix wildcard predicates with broad namespace wildcards.
+
+    Hydrus /get_files/search_files may reject or return empty results for
+    leading-wildcard predicates such as title:*adepts*. Broadening to
+    title:* (while preserving exact predicates like person:manly p hall)
+    lets us fetch candidate file IDs and filter accurately client-side.
+    """
+    broad: list[str] = []
+    seen: set[str] = set()
+    has_positive = False
+    for raw in tags or []:
+        pred = str(raw or "").strip()
+        if not pred:
+            continue
+        if pred.startswith("-"):
+            if ("*" in pred or "?" in pred) and not pred.endswith(":*"):
+                # Client-side _text_hits_excludes enforces wildcard exclusions.
+                continue
+            candidate = pred
+        elif pred.startswith("system:"):
+            candidate = pred
+            has_positive = True
+        elif "*" in pred or "?" in pred:
+            if ":" in pred:
+                ns = pred.split(":", 1)[0].strip()
+                if not ns:
+                    continue
+                candidate = f"{ns}:*"
+                has_positive = True
+            else:
+                continue
+        else:
+            candidate = pred
+            has_positive = True
+        if candidate not in seen:
+            seen.add(candidate)
+            broad.append(candidate)
+    if not has_positive:
+        if "system:everything" not in seen:
+            broad.insert(0, "system:everything")
+    return broad
 
 
 def _expand_wildcard_namespace_tags(tags: Sequence[str]) -> tuple[list[str], list[str]]:
@@ -292,6 +403,7 @@ def _text_hits_excludes(title: str, tags: Sequence[Any], excludes: Sequence[str]
         phrase = str(ex or "").strip().lower()
         if not phrase:
             continue
+        has_glob = ("*" in phrase) or ("?" in phrase)
         if ":" in phrase:
             ns, _, val = phrase.partition(":")
             ns, val = ns.strip().lower(), val.strip().lower()
@@ -299,11 +411,28 @@ def _text_hits_excludes(title: str, tags: Sequence[Any], excludes: Sequence[str]
                 if any(tns == ns for tns, _tval in parsed):
                     return True
                 continue
-            if ns == "title" and val and val in title_l:
-                return True
-            for tns, tval in parsed:
-                if tns == ns and val and val in tval:
+            val_glob = ("*" in val) or ("?" in val)
+            if ns == "title" and val:
+                if val_glob:
+                    if fnmatch.fnmatchcase(title_l, val):
+                        return True
+                elif val in title_l:
                     return True
+            for tns, tval in parsed:
+                if tns == ns and val:
+                    if val_glob:
+                        if fnmatch.fnmatchcase(tval, val):
+                            return True
+                    elif val in tval:
+                        return True
+            continue
+        if has_glob:
+            if fnmatch.fnmatchcase(title_l, phrase):
+                return True
+            if any(fnmatch.fnmatchcase(ft, phrase) for ft in freeform):
+                return True
+            if any(fnmatch.fnmatchcase(f"{n}:{v}", phrase) for n, v in parsed):
+                return True
             continue
         if " " not in phrase:
             if any(tns == phrase for tns, _tval in parsed):
@@ -1077,7 +1206,16 @@ class HydrusStoreOperations:
             results = storage["hydrus"].search("artist:john_doe music")
             results = storage["hydrus"].search("Simple Man")
         """
-        limit = kwargs.get("limit", 100)
+        try:
+            limit = int(kwargs.get("limit", 100))
+        except Exception:
+            limit = 100
+        if limit < 0:
+            limit = 0
+        try:
+            offset = max(0, int(kwargs.get("offset", 0) or 0))
+        except Exception:
+            offset = 0
         minimal = bool(kwargs.get("minimal", False))
         url_only = bool(kwargs.get("url_only", False))
         prefix = self._log_prefix()
@@ -1792,6 +1930,115 @@ class HydrusStoreOperations:
             # Search files with the tags (unless url: search already produced metadata)
             results: list[dict[str, Any]] = []
             total_matches: int | None = None
+            broad_fallback_used = False
+            has_namespace = ":" in query_lower
+
+            def _format_and_filter_meta(meta: Any) -> dict[str, Any] | None:
+                if not isinstance(meta, dict):
+                    return None
+                mime_type = meta.get("mime")
+                ext = _resolve_ext_from_meta(meta, mime_type)
+                if ext_filter and _normalize_ext_filter(ext) != ext_filter:
+                    return None
+
+                file_id = meta.get("file_id")
+                hash_hex = meta.get("hash")
+                size_val = meta.get("size")
+                if size_val is None:
+                    size_val = meta.get("size_bytes")
+                try:
+                    size = int(size_val) if size_val is not None else 0
+                except Exception:
+                    size = 0
+
+                title, all_tags = self._extract_title_and_tags(meta, file_id)
+
+                if exclude_terms and _text_hits_excludes(title, all_tags, exclude_terms):
+                    return None
+                if wildcard_globs and not _item_matches_wildcard_globs(title, all_tags, wildcard_globs):
+                    return None
+
+                if not has_namespace:
+                    freeform_tags = [
+                        t for t in all_tags
+                        if isinstance(t, str) and t and (":" not in t)
+                    ]
+                    searchable_text = (title + " " + " ".join(freeform_tags)).lower()
+                    if query_lower != "*" and search_terms:
+                        for term in search_terms:
+                            if term not in searchable_text:
+                                return None
+
+                source_urls = _known_urls_from_meta(meta)
+                item_url: Any = source_urls or meta.get("file_url") or f"{self.URL.rstrip('/')}/view_file?hash={hash_hex}"
+                if isinstance(item_url, str) and "/view_file" in item_url:
+                    item_url = self._append_access_key(item_url)
+
+                return {
+                    "hash": hash_hex,
+                    "url": item_url,
+                    "known_urls": source_urls,
+                    "name": title,
+                    "title": title,
+                    "size": size,
+                    "size_bytes": size,
+                    "store": self.NAME,
+                    "tag": all_tags,
+                    "file_id": file_id,
+                    "mime": mime_type,
+                    "ext": ext,
+                }
+
+            def _scan_candidates_chunked(
+                cand_ids: list[int],
+                cand_hashes: list[str],
+                *,
+                max_scan: int | None = None,
+            ) -> tuple[list[dict[str, Any]], int, bool]:
+                """Fetch metadata in chunks and filter client-side without pre-capping to limit."""
+                matched_rows: list[dict[str, Any]] = []
+                matched_count = 0
+                scanned_all = True
+                chunk_size = 200
+                use_ids = bool(cand_ids)
+                pool: list[Any] = list(cand_ids) if use_ids else list(cand_hashes)
+                total_pool = len(pool)
+                # Count exact post-filter totals when the candidate pool is bounded
+                # (e.g., <= 2000 items); for very large pools stop once the page is filled.
+                count_all_threshold = 2000
+
+                for start in range(0, total_pool, chunk_size):
+                    if max_scan is not None and start >= max_scan:
+                        scanned_all = False
+                        break
+                    if len(matched_rows) >= limit and (total_pool > count_all_threshold or start >= count_all_threshold):
+                        scanned_all = False
+                        break
+                    chunk = pool[start : start + chunk_size]
+                    if use_ids:
+                        metas = _fetch_search_metadata(
+                            file_ids=chunk,
+                            include_tags=True,
+                            include_urls=True,
+                            include_mime=True,
+                        )
+                    else:
+                        metas = _fetch_search_metadata(
+                            hashes=chunk,
+                            include_tags=True,
+                            include_urls=True,
+                            include_mime=True,
+                        )
+                    if not metas:
+                        continue
+                    for meta in metas:
+                        item = _format_and_filter_meta(meta)
+                        if item is None:
+                            continue
+                        if matched_count >= offset and len(matched_rows) < limit:
+                            matched_rows.append(item)
+                        matched_count += 1
+                return matched_rows, matched_count, scanned_all
 
             if metadata_list is None:
                 file_ids = []
@@ -1799,6 +2046,7 @@ class HydrusStoreOperations:
 
                 if freeform_union_search:
                     if not title_predicates and not freeform_predicates:
+                        self._last_search_total = 0
                         return []
 
                     payloads: list[Any] = []
@@ -1849,280 +2097,169 @@ class HydrusStoreOperations:
                     hashes = []
                 else:
                     if not tags:
+                        self._last_search_total = 0
                         return []
 
-                    search_result = _search_files_json(
-                        tags,
-                        return_hashes=False,
-                        return_file_ids=True,
-                    )
-                    file_ids, _ = _extract_search_ids(search_result)
+                    broad_tags = _broaden_wildcard_tags(tags) if (wildcard_globs or exclude_terms) else []
+                    can_broaden = bool(broad_tags and broad_tags != list(tags))
+                    primary_error: Exception | None = None
+                    search_result: Any = {}
+                    try:
+                        search_result = _search_files_json(
+                            tags,
+                            return_hashes=False,
+                            return_file_ids=True,
+                        )
+                        file_ids, _ = _extract_search_ids(search_result)
+                    except Exception as exc:
+                        err_text = str(exc)
+                        is_client_query_error = (
+                            "HTTP 400" in err_text
+                            or "HTTP 403" in err_text
+                            or "invalid" in err_text.lower()
+                        )
+                        if can_broaden and is_client_query_error:
+                            primary_error = exc
+                            file_ids = []
+                        else:
+                            raise
+
+                    if not file_ids and can_broaden:
+                        try:
+                            broad_result = _search_files_json(
+                                broad_tags,
+                                return_hashes=False,
+                                return_file_ids=True,
+                            )
+                            file_ids, _ = _extract_search_ids(broad_result)
+                            broad_fallback_used = True
+                        except Exception:
+                            if primary_error is not None:
+                                raise primary_error
+                            raise
+                    elif not file_ids and primary_error is not None:
+                        raise primary_error
+
                     total_matches = len(file_ids)
                     hashes = []
                     if not file_ids:
                         print(f"{self._log_prefix()} search returned no ids for {query!r} tags={tags!r} payload={str(search_result)[:300]}", file=sys.stderr)
 
-                # Fast path: ext-only search. Avoid fetching metadata for an unbounded
-                # system:everything result set; fetch in chunks until we have enough.
-                if ext_only and ext_filter:
-                    results = []
-                    if not file_ids and not hashes:
-                        return []
-
-                    # Prefer file_ids if available.
-                    if file_ids:
-                        chunk_size = 200
-                        for start in range(0, len(file_ids), chunk_size):
-                            if len(results) >= limit:
-                                break
-                            chunk = file_ids[start:start + chunk_size]
-                            metas = _fetch_search_metadata(
-                                file_ids=chunk,
-                                include_tags=True,
-                                include_urls=True,
-                                include_mime=True,
-                            )
-                            if not metas:
-                                continue
-                            for meta in metas:
-                                if len(results) >= limit:
-                                    break
-                                if not isinstance(meta, dict):
-                                    continue
-                                mime_type = meta.get("mime")
-                                ext = _resolve_ext_from_meta(meta, mime_type)
-                                if _normalize_ext_filter(ext) != ext_filter:
-                                    continue
-
-                                file_id = meta.get("file_id")
-                                hash_hex = meta.get("hash")
-                                size_val = meta.get("size")
-                                if size_val is None:
-                                    size_val = meta.get("size_bytes")
-                                try:
-                                    size = int(size_val) if size_val is not None else 0
-                                except Exception:
-                                    size = 0
-
-                                title, all_tags = self._extract_title_and_tags(meta, file_id)
-                                if exclude_terms and _text_hits_excludes(title, all_tags, exclude_terms):
-                                    continue
-                                if wildcard_globs and not _tags_match_globs(all_tags, wildcard_globs):
-                                    continue
-
-                                # Source URLs from Hydrus (known URLs) plus fallback view_file URL.
-                                source_urls = _known_urls_from_meta(meta)
-                                item_url: Any = source_urls or meta.get("file_url") or f"{self.URL.rstrip('/')}/view_file?hash={hash_hex}"
-                                if isinstance(item_url, str) and "/view_file" in item_url:
-                                    item_url = self._append_access_key(item_url)
-
-                                results.append(
-                                    {
-                                        "hash": hash_hex,
-                                        "url": item_url,
-                                        "known_urls": source_urls,
-                                        "name": title,
-                                        "title": title,
-                                        "size": size,
-                                        "size_bytes": size,
-                                        "store": self.NAME,
-                                        "tag": all_tags,
-                                        "file_id": file_id,
-                                        "mime": mime_type,
-                                        "ext": _resolve_ext_from_meta(meta, mime_type),
-                                    }
-                                )
-                        self._last_search_total = (
-                            total_matches if total_matches is not None else len(file_ids)
-                        )
-                        return results[:limit]
-
-                    # If we only got hashes, fall back to the normal flow below.
-
-                if not file_ids and not hashes:
-                    return []
-
-                file_ids, hashes = _cap_metadata_candidates(
-                    file_ids,
-                    hashes,
-                    requested_limit=limit,
-                    freeform_mode=freeform_union_search,
+                needs_client_filter = bool(
+                    wildcard_globs
+                    or exclude_terms
+                    or ext_filter
+                    or freeform_union_search
+                    or broad_fallback_used
                 )
 
-                if file_ids:
-                    metadata_list = _fetch_search_metadata(
-                        file_ids=file_ids,
-                        include_tags=True,
-                        include_urls=True,
-                        include_mime=True,
-                    )
-                elif hashes:
-                    metadata_list = _fetch_search_metadata(
-                        hashes=hashes,
-                        include_tags=True,
-                        include_urls=True,
-                        include_mime=True,
-                    )
-                else:
-                    metadata_list = []
-                if not metadata_list:
-                    print(f"{self._log_prefix()} no metadata for {query!r} (file_ids={len(file_ids)}, hashes={len(hashes)})", file=sys.stderr)
+                if not file_ids and not hashes:
+                    if freeform_union_search and (query_lower != "*") and (":" not in query_lower):
+                        try:
+                            search_result = _search_files_json(
+                                ["system:everything"],
+                                return_hashes=False,
+                                return_file_ids=True,
+                            )
+                            file_ids, _ = _extract_search_ids(search_result)
+                            total_matches = len(file_ids)
+                            hashes = []
+                        except Exception:
+                            pass
+                    if not file_ids and not hashes:
+                        self._last_search_total = 0
+                        return []
 
-                # If our free-text searches produce nothing (or nothing survived downstream filtering), fallback to scanning.
-                if (not metadata_list) and (query_lower
-                                            != "*") and (":" not in query_lower):
+                if not needs_client_filter:
+                    total_candidates = len(file_ids) if file_ids else len(hashes)
+                    self._last_search_total = total_candidates
+                    if limit <= 0 or offset >= total_candidates:
+                        return []
+                    page_ids = file_ids[offset : offset + limit] if file_ids else []
+                    page_hashes = hashes[offset : offset + limit] if (not file_ids and hashes) else []
+                    if page_ids:
+                        metadata_list = _fetch_search_metadata(
+                            file_ids=page_ids,
+                            include_tags=True,
+                            include_urls=True,
+                            include_mime=True,
+                        )
+                    elif page_hashes:
+                        metadata_list = _fetch_search_metadata(
+                            hashes=page_hashes,
+                            include_tags=True,
+                            include_urls=True,
+                            include_mime=True,
+                        )
+                    else:
+                        metadata_list = []
+                    for meta in metadata_list or []:
+                        if len(results) >= limit:
+                            break
+                        item = _format_and_filter_meta(meta)
+                        if item is not None:
+                            results.append(item)
+                    if not results:
+                        print(f"{self._log_prefix()} search produced 0 rows for {query!r} (file_ids={len(file_ids)}, metadata={len(metadata_list) if isinstance(metadata_list, list) else 0})", file=sys.stderr)
+                    return results[:limit]
+
+                # Client-side filtering path (wildcard_globs, exclude_terms, ext_filter,
+                # freeform_union_search, or broad_fallback_used): scan in chunks so
+                # matches past index 50 are never silently dropped.
+                results, matched_count, scanned_all = _scan_candidates_chunked(
+                    file_ids,
+                    hashes,
+                )
+
+                # If free-text search produced nothing after filtering, fall back to scanning system:everything.
+                if (
+                    matched_count == 0
+                    and freeform_union_search
+                    and (query_lower != "*")
+                    and (":" not in query_lower)
+                ):
                     try:
                         search_result = _search_files_json(
                             ["system:everything"],
                             return_hashes=False,
                             return_file_ids=True,
                         )
-                        file_ids, _ = _extract_search_ids(search_result)
-                        hashes = []
-
-                        file_ids, hashes = _cap_metadata_candidates(
-                            file_ids,
-                            hashes,
-                            requested_limit=limit,
-                            freeform_mode=True,
-                            fallback_scan=True,
+                        fallback_ids, _ = _extract_search_ids(search_result)
+                        fallback_cap = min(max(limit * 4, offset + limit * 2, 400), 2000)
+                        results, matched_count, scanned_all = _scan_candidates_chunked(
+                            fallback_ids,
+                            [],
+                            max_scan=fallback_cap,
                         )
-
-                        if file_ids:
-                            metadata_list = _fetch_search_metadata(
-                                file_ids=file_ids,
-                                include_tags=True,
-                                include_urls=True,
-                                include_mime=True,
-                            )
-                        elif hashes:
-                            metadata_list = _fetch_search_metadata(
-                                hashes=hashes,
-                                include_tags=True,
-                                include_urls=True,
-                                include_mime=True,
-                            )
+                        total_matches = len(fallback_ids)
                     except Exception:
                         pass
 
+                if not results:
+                    print(f"{self._log_prefix()} search produced 0 rows for {query!r} (file_ids={len(file_ids)}, matched={matched_count})", file=sys.stderr)
+                self._last_search_total = (
+                    matched_count
+                    if scanned_all
+                    else max(matched_count, total_matches if total_matches is not None else len(file_ids))
+                )
+                return results[:limit]
+
+            # Pre-populated metadata_list (e.g. url: or system:has url queries)
             if not isinstance(metadata_list, list):
                 metadata_list = []
 
+            matched_count = 0
             for meta in metadata_list:
-                if len(results) >= limit:
-                    break
-
-                file_id = meta.get("file_id")
-                hash_hex = meta.get("hash")
-                size_val = meta.get("size")
-                if size_val is None:
-                    size_val = meta.get("size_bytes")
-                try:
-                    size = int(size_val) if size_val is not None else 0
-                except Exception:
-                    size = 0
-
-                title, all_tags = self._extract_title_and_tags(meta, file_id)
-
-                # Prefer Hydrus-provided extension (e.g. ".webm"); fall back to MIME map.
-                mime_type = meta.get("mime")
-                ext = _resolve_ext_from_meta(meta, mime_type)
-
-                # Filter results based on query type
-                # If user provided explicit namespace (has ':'), don't do substring filtering
-                # Just include what the tag search returned
-                has_namespace = ":" in query_lower
-
-                # Source URLs from Hydrus (known URLs) plus fallback view_file URL.
-                source_urls = _known_urls_from_meta(meta)
-                item_url: Any = source_urls or meta.get("file_url") or f"{self.URL.rstrip('/')}/view_file?hash={hash_hex}"
-                if isinstance(item_url, str) and "/view_file" in item_url:
-                    item_url = self._append_access_key(item_url)
-
-                if exclude_terms and _text_hits_excludes(title, all_tags, exclude_terms):
+                item = _format_and_filter_meta(meta)
+                if item is None:
                     continue
-                if wildcard_globs:
-                    title_globs = [
-                        glob for glob in wildcard_globs
-                        if str(glob).lstrip("-").lower().startswith("title:")
-                    ]
-                    other_globs = [glob for glob in wildcard_globs if glob not in title_globs]
-                    if other_globs and not _tags_match_globs(all_tags, other_globs):
-                        continue
-                    if title_globs:
-                        title_value = str(title or "").lower()
-                        def _title_glob_matches(glob: str) -> bool:
-                            raw = str(glob or "").lstrip("-")
-                            pattern = raw.split(":", 1)[1] if ":" in raw else raw
-                            return fnmatch.fnmatchcase(title_value, pattern.lower())
-                        if not all(_title_glob_matches(glob) for glob in title_globs):
-                            continue
-                if has_namespace:
-                    results.append(
-                        {
-                            "hash": hash_hex,
-                            "url": item_url,
-                            "known_urls": source_urls,
-                            "name": title,
-                            "title": title,
-                            "size": size,
-                            "size_bytes": size,
-                            "store": self.NAME,
-                            "tag": all_tags,
-                            "file_id": file_id,
-                            "mime": mime_type,
-                            "ext": ext,
-                        }
-                    )
-                else:
-                    # Free-form search: check if search terms match title or FREEFORM tags.
-                    # Do NOT implicitly match other namespace tags (except title:).
-                    freeform_tags = [
-                        t for t in all_tags
-                        if isinstance(t, str) and t and (":" not in t)
-                    ]
-                    searchable_text = (title + " " + " ".join(freeform_tags)).lower()
-
-                    match = True
-                    if query_lower != "*" and search_terms:
-                        for term in search_terms:
-                            if term not in searchable_text:
-                                match = False
-                                break
-
-                    if match:
-                        results.append(
-                            {
-                                "hash": hash_hex,
-                                "url": item_url,
-                                "known_urls": source_urls,
-                                "name": title,
-                                "title": title,
-                                "size": size,
-                                "size_bytes": size,
-                                "store": self.NAME,
-                                "tag": all_tags,
-                                "file_id": file_id,
-                                "mime": mime_type,
-                                "ext": ext,
-                            }
-                        )
-            if ext_filter:
-                wanted = ext_filter
-                filtered: list[dict[str, Any]] = []
-                for item in results:
-                    try:
-                        if _normalize_ext_filter(str(item.get("ext") or "")) == wanted:
-                            filtered.append(item)
-                    except Exception:
-                        continue
-                results = filtered
+                if matched_count >= offset and len(results) < limit:
+                    results.append(item)
+                matched_count += 1
 
             if not results:
-                print(f"{self._log_prefix()} search produced 0 rows for {query!r} (file_ids={len(file_ids)}, metadata={len(metadata_list) if isinstance(metadata_list, list) else 0})", file=sys.stderr)
-            self._last_search_total = (
-                total_matches if total_matches is not None else len(results)
-            )
+                print(f"{self._log_prefix()} search produced 0 rows for {query!r} (metadata={len(metadata_list)})", file=sys.stderr)
+            self._last_search_total = matched_count
             return results[:limit]
 
         except Exception as exc:

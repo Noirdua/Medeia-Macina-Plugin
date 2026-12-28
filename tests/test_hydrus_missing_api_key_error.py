@@ -118,4 +118,4 @@ def test_valid_instance_with_no_matches_returns_empty_without_error():
 
 
 def test_version_bumped():
-    assert HydrusNetwork.PLUGIN_VERSION == "1.0.1"
+    assert tuple(int(p) for p in HydrusNetwork.PLUGIN_VERSION.split(".")) >= (1, 0, 2)
