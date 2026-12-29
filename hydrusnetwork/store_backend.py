@@ -25,6 +25,14 @@ from SYS.logger import debug, debug_panel, log
 from SYS.utils_constant import mime_maps
 
 
+def _title_compare_key(tag: Any) -> str:
+    """Case/whitespace-insensitive key for comparing title tags (Hydrus lowercases tags)."""
+    text = " ".join(str(tag or "").split()).lower()
+    if text.startswith("title:"):
+        text = "title:" + text[len("title:"):].strip()
+    return text
+
+
 def _hydrus_error_payload(body: bytes) -> bool:
     if not body or len(body) > 8192:
         return False
@@ -1262,8 +1270,9 @@ class HydrusStoreOperations:
 
                 file_hash = hydrus_hash
             else:
-                _set_status("skipping existing file")
-                return file_hash
+                # The file is already in Hydrus, but the incoming tags (title
+                # included) still need to be applied below.
+                _set_status("file already in Hydrus; applying tags")
 
             # Add tags if provided
             if tag_list:
@@ -3427,20 +3436,24 @@ class HydrusStoreOperations:
             is_target = str(name or "").strip().lower() == target_name
             if target_key and key:
                 is_target = is_target or str(key).strip().lower() == str(target_key).strip().lower()
-            to_remove = [tag for tag in old if (tag != new_text) or not is_target]
+            # Never delete the title we are about to (re)add. Hydrus lowercases
+            # tags, and in one service_keys_to_actions_to_tags request the delete
+            # can be applied after the add, which would leave the title deleted.
+            wanted_key = _title_compare_key(new_text)
+            to_remove = [tag for tag in old if _title_compare_key(tag) != wanted_key]
             try:
+                # Deletes first, then the add as a separate request.
+                if to_remove:
+                    client.mutate_tags_by_key(
+                        file_hash,
+                        key,
+                        remove_tags=to_remove,
+                    )
                 if is_target:
                     client.mutate_tags_by_key(
                         file_hash,
                         key,
                         add_tags=[new_text],
-                        remove_tags=to_remove or None,
-                    )
-                elif to_remove:
-                    client.mutate_tags_by_key(
-                        file_hash,
-                        key,
-                        remove_tags=to_remove,
                     )
                 did_any = True
             except Exception:
@@ -3456,27 +3469,79 @@ class HydrusStoreOperations:
                     )
         return did_any
 
+    def _title_is_current(self, file_hash: str, title_tag: str) -> Optional[bool]:
+        """True if title_tag is a current (status 0) tag on any tag service.
+
+        Reads raw file_metadata so deleted (status 2) copies are not mistaken
+        for current ones. Returns None when the metadata cannot be read.
+        """
+        wanted = _title_compare_key(title_tag)
+        client = self._client
+        if client is None:
+            return None
+        try:
+            payload = client.fetch_file_metadata(
+                hashes=[file_hash],
+                include_service_keys_to_tags=True,
+            )
+        except Exception as exc:
+            debug(f"{self._log_prefix()} title status check failed: {exc}")
+            return None
+        items = payload.get("metadata") if isinstance(payload, dict) else None
+        if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+            return None
+        tags_payload = items[0].get("tags")
+        if not isinstance(tags_payload, Mapping):
+            return False
+
+        def _status_lists(container: Any) -> List[Any]:
+            if not isinstance(container, Mapping):
+                return []
+            out: List[Any] = []
+            for status_key in ("0", 0):
+                value = container.get(status_key)
+                if isinstance(value, (list, tuple, set)):
+                    out.extend(value)
+            return out
+
+        for service_data in tags_payload.values():
+            if not isinstance(service_data, Mapping):
+                continue
+            for field_name in ("storage_tags", "display_tags"):
+                for tag in _status_lists(service_data.get(field_name)):
+                    if _title_compare_key(tag) == wanted:
+                        return True
+        statuses_map = tags_payload.get("service_keys_to_statuses_to_tags")
+        if isinstance(statuses_map, Mapping):
+            for status_payload in statuses_map.values():
+                for tag in _status_lists(status_payload):
+                    if _title_compare_key(tag) == wanted:
+                        return True
+        return False
+
     def _ensure_title_current(self, file_hash: str, title_tag: str, *, service_name: str = "my tags") -> None:
         from SYS.tag_ops import normalize_stored_tag
 
         wanted = normalize_stored_tag(title_tag)
         if not wanted.startswith("title:"):
             return
-        try:
-            existing, _src = self.get_tag(file_hash)
-        except Exception:
-            existing = []
-        current = {str(tag).strip().lower() for tag in existing or [] if str(tag).strip()}
-        if wanted.lower() in current:
+        if self._title_is_current(file_hash, wanted) is True:
             return
         client = self._client
         service_key = self._get_service_key(service_name)
         if client is None or not service_key:
             return
         try:
+            # Add-only request; the API overrides previously deleted mappings by default.
             client.mutate_tags_by_key(file_hash, service_key, add_tags=[wanted])
         except Exception as exc:
             debug(f"{self._log_prefix()} ensure title current failed: {exc}")
+            return
+        if self._title_is_current(file_hash, wanted) is False:
+            try:
+                client.add_tag(file_hash, [wanted], service_name)
+            except Exception as exc:
+                debug(f"{self._log_prefix()} ensure title current retry failed: {exc}")
 
     def add_tag(self, file_identifier: str, tags: List[str], **kwargs: Any) -> bool:
         """Add tags to a Hydrus file."""
@@ -4180,8 +4245,9 @@ class HydrusStoreOperations:
     ) -> List[str]:
         """Extract current tags from Hydrus metadata dict.
 
-        Prefers display_tags (includes siblings/parents, excludes deleted).
-        Falls back to storage_tags status '0' (current).
+        Prefers display_tags (includes siblings/parents).
+        Only current ('0') and pending ('1') tags are returned; deleted ('2')
+        and petitioned ('3') tags are ignored, including title: tags.
         """
         tags_payload = meta.get("tags")
         if not isinstance(tags_payload, Mapping):
@@ -4220,13 +4286,12 @@ class HydrusStoreOperations:
                 elif isinstance(current, Mapping):
                     _collect_current(current, out)
                 status_keys = {"0", "1", "2", "3", 0, 1, 2, 3}
-                for status_key in ("1", "2", "3", 1, 2, 3):
+                # Pending (1) tags are kept; deleted (2) and petitioned (3) are not.
+                for status_key in ("1", 1):
                     status_tags = container.get(status_key)
                     if isinstance(status_tags, SequenceABC) and not isinstance(status_tags, (str, bytes, bytearray, Mapping)):
                         for tag in status_tags:
-                            text = str(tag or "").strip()
-                            if text.lower().startswith("title:"):
-                                _append_tag(out, text)
+                            _append_tag(out, tag)
                 for ns_name, tag_list in container.items():
                     if ns_name in status_keys:
                         continue
