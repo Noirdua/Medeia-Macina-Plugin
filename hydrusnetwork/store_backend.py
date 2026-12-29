@@ -3118,6 +3118,284 @@ class HydrusStoreOperations:
             "metadata": payload,
         }
 
+
+    # ------------------------------------------------------------------
+    # Maintenance: restore deleted title: tags
+    # ------------------------------------------------------------------
+
+    _RESTORE_METADATA_BATCH = 256
+    _RESTORE_ADD_BATCH = 100
+
+    @staticmethod
+    def _restore_status_tags(container: Any, statuses: Sequence[str]) -> List[str]:
+        """Tags listed under the given Hydrus status codes in a storage/display map."""
+        if not isinstance(container, Mapping):
+            return []
+        out: List[str] = []
+        for status in statuses:
+            for key in (status, int(status)):
+                value = container.get(key)
+                if isinstance(value, SequenceABC) and not isinstance(value, (str, bytes, bytearray)):
+                    for tag in value:
+                        text = str(tag or "").strip()
+                        if text:
+                            out.append(text)
+        return out
+
+    @classmethod
+    def _restore_service_maps(cls, meta: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+        """service key -> {"name", "type", "storage", "display"} from file metadata tags."""
+        tags_payload = meta.get("tags") if isinstance(meta, Mapping) else None
+        if not isinstance(tags_payload, Mapping):
+            return {}
+        services: Dict[str, Dict[str, Any]] = {}
+        for raw_key, data in tags_payload.items():
+            key = str(raw_key)
+            if key in ("service_keys_to_statuses_to_tags", "service_keys_to_statuses_to_display_tags", "service_keys_to_names"):
+                continue
+            if not isinstance(data, Mapping):
+                continue
+            services[key] = {
+                "name": str(data.get("name") or data.get("service_name") or ""),
+                "type": data.get("type"),
+                "storage": data.get("storage_tags") if isinstance(data.get("storage_tags"), Mapping) else data.get("statuses_to_tags"),
+                "display": data.get("display_tags"),
+            }
+        statuses_map = tags_payload.get("service_keys_to_statuses_to_tags")
+        names_map = tags_payload.get("service_keys_to_names")
+        if isinstance(statuses_map, Mapping):
+            for raw_key, status_payload in statuses_map.items():
+                key = str(raw_key)
+                entry = services.setdefault(key, {"name": "", "type": None, "storage": None, "display": None})
+                if entry.get("storage") is None:
+                    entry["storage"] = status_payload
+                if not entry.get("name") and isinstance(names_map, Mapping):
+                    entry["name"] = str(names_map.get(raw_key) or "")
+        return services
+
+    @classmethod
+    def _deleted_title_candidate(
+        cls,
+        meta: Dict[str, Any],
+        local_keys: Optional[set] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Return restore info if the file has no current/pending title but a deleted one.
+
+        Current (0) and pending (1) title: tags on any tag service count as a
+        title. Deleted (2) title: tags are only considered on local tag
+        services (when their keys are known). Returns None when nothing
+        should be restored.
+        """
+        services = cls._restore_service_maps(meta)
+        if not services:
+            return None
+        for entry in services.values():
+            for field in ("storage", "display"):
+                for tag in cls._restore_status_tags(entry.get(field), ("0", "1")):
+                    norm = _title_compare_key(tag)
+                    if norm.startswith("title:") and norm != "title:":
+                        return None
+        deleted: List[tuple[str, str, str]] = []  # (service key, service name, tag)
+        for key, entry in services.items():
+            svc_type = entry.get("type")
+            name = str(entry.get("name") or "")
+            if local_keys:
+                is_local = key in local_keys
+            elif svc_type is not None:
+                is_local = svc_type == 5
+            else:
+                is_local = name.strip().lower() != "all known tags"
+            if not is_local:
+                continue
+            for tag in cls._restore_status_tags(entry.get("storage"), ("2",)):
+                norm = _title_compare_key(tag)
+                if norm.startswith("title:") and norm != "title:":
+                    deleted.append((key, name, norm))
+        if not deleted:
+            return None
+        distinct: List[str] = []
+        for _key, _name, tag in deleted:
+            if tag not in distinct:
+                distinct.append(tag)
+        # Deterministic choice: prefer a title deleted from "my tags", otherwise
+        # the first deleted title in service/list order.
+        chosen = distinct[0]
+        for _key, name, tag in deleted:
+            if name.strip().lower() == "my tags":
+                chosen = tag
+                break
+        return {
+            "title_tag": chosen,
+            "deleted_titles": distinct,
+            "deleted_in": sorted({name or key for key, name, _t in deleted}),
+        }
+
+    def restore_deleted_titles(
+        self,
+        *,
+        dry_run: bool = True,
+        sample_limit: int = 50,
+        service_name: str = "my tags",
+        progress: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Find files whose only title: tag is deleted and (optionally) restore it.
+
+        Scans every file (system:everything), reads metadata in batches and
+        picks files with no current/pending title: tag but a deleted one.
+        With dry_run=False the chosen deleted title is added back (action 0)
+        to the target tag service (default "my tags"), which makes it current again.
+        """
+        client = self._client
+        if client is None:
+            raise RuntimeError("Hydrus client unavailable.")
+
+        def _progress(stage: str, done: int, total: int) -> None:
+            if callable(progress):
+                try:
+                    progress(stage, done, total)
+                except Exception:
+                    pass
+
+        search = client.search_files(["system:everything"], return_file_ids=True, return_hashes=False)
+        raw_ids = search.get("file_ids") if isinstance(search, Mapping) else None
+        file_ids: List[int] = []
+        for value in raw_ids or []:
+            try:
+                file_ids.append(int(value))
+            except (TypeError, ValueError):
+                continue
+
+        local_services = self._local_tag_services()
+        local_keys = {str(key) for _name, key in local_services if key}
+
+        def _has_current_title(meta: Mapping) -> bool:
+            for entry in self._restore_service_maps(meta).values():
+                for field in ("storage", "display"):
+                    for tag in self._restore_status_tags(entry.get(field), ("0", "1")):
+                        norm = _title_compare_key(tag)
+                        if norm.startswith("title:") and norm != "title:":
+                            return True
+            return False
+
+        candidates: List[Dict[str, Any]] = []
+        scanned = 0
+        batch = self._RESTORE_METADATA_BATCH
+        for offset in range(0, len(file_ids), batch):
+            chunk = file_ids[offset : offset + batch]
+            payload = client.fetch_file_metadata(
+                file_ids=chunk,
+                include_service_keys_to_tags=True,
+                include_duration=False,
+                include_size=False,
+            )
+            items = payload.get("metadata") if isinstance(payload, Mapping) else None
+            for meta in items or []:
+                if not isinstance(meta, Mapping):
+                    continue
+                scanned += 1
+                info = self._deleted_title_candidate(meta, local_keys or None)
+                if not info:
+                    continue
+                file_hash = str(meta.get("hash") or "").strip().lower()
+                if not file_hash:
+                    continue
+                candidates.append({
+                    "hash": file_hash,
+                    "title": info["title_tag"].split(":", 1)[1].strip(),
+                    "title_tag": info["title_tag"],
+                    "deleted_titles": [t.split(":", 1)[1].strip() for t in info["deleted_titles"]],
+                    "deleted_in": info["deleted_in"],
+                })
+            _progress("scan", min(offset + batch, len(file_ids)), len(file_ids))
+
+        limit = max(0, int(sample_limit))
+        result: Dict[str, Any] = {
+            "instance": str(getattr(self, "NAME", "") or ""),
+            "plugin": "hydrusnetwork",
+            "dry_run": bool(dry_run),
+            "files_total": len(file_ids),
+            "files_scanned": scanned,
+            "count": len(candidates),
+            "multiple_deleted_titles": sum(1 for c in candidates if len(c["deleted_titles"]) > 1),
+            "samples": [
+                {k: c[k] for k in ("hash", "title", "deleted_titles", "deleted_in")}
+                for c in candidates[:limit]
+            ],
+            "target_service": service_name,
+        }
+        if dry_run:
+            return result
+
+        target_key = self._get_service_key(service_name)
+        if not target_key:
+            for name, key in local_services:
+                if name.strip().lower() == str(service_name).strip().lower():
+                    target_key = key
+                    break
+        if not target_key:
+            raise RuntimeError("Could not find the Hydrus tag service '" + str(service_name) + "'.")
+
+        groups: Dict[str, List[str]] = {}
+        for c in candidates:
+            groups.setdefault(c["title_tag"], []).append(c["hash"])
+
+        restored: List[str] = []
+        failed: List[Dict[str, str]] = []
+        done = 0
+        total = len(candidates)
+        for title_tag, hashes in groups.items():
+            for start in range(0, len(hashes), self._RESTORE_ADD_BATCH):
+                part = hashes[start : start + self._RESTORE_ADD_BATCH]
+                try:
+                    # Add-only request (action 0): re-adding a deleted tag makes it current.
+                    client.mutate_tags_by_key(list(part), str(target_key), add_tags=[title_tag])
+                    restored.extend(part)
+                except Exception as exc:
+                    debug(self._log_prefix() + " restore deleted titles batch failed: " + str(exc))
+                    for one in part:
+                        try:
+                            client.mutate_tags_by_key(one, str(target_key), add_tags=[title_tag])
+                            restored.append(one)
+                        except Exception:
+                            try:
+                                client.add_tag(one, [title_tag], service_name)
+                                restored.append(one)
+                            except Exception as last:
+                                failed.append({"hash": one, "title": title_tag.split(":", 1)[1], "error": str(last)})
+                done += len(part)
+                _progress("restore", done, total)
+
+        # Verify: a restored file must now have a current title.
+        verified_missing: List[str] = []
+        if restored:
+            current_titles: Dict[str, bool] = {}
+            for start in range(0, len(restored), batch):
+                part = restored[start : start + batch]
+                try:
+                    payload = client.fetch_file_metadata(hashes=part, include_service_keys_to_tags=True)
+                except Exception:
+                    continue
+                for meta in (payload.get("metadata") if isinstance(payload, Mapping) else None) or []:
+                    if isinstance(meta, Mapping):
+                        current_titles[str(meta.get("hash") or "").strip().lower()] = _has_current_title(meta)
+            verified_missing = [h for h in restored if current_titles.get(h) is False]
+
+        if verified_missing:
+            missing = set(verified_missing)
+            restored = [h for h in restored if h not in missing]
+            by_hash = {c["hash"]: c for c in candidates}
+            for h in verified_missing:
+                failed.append({"hash": h, "title": by_hash.get(h, {}).get("title", ""), "error": "Title is still not current after restore."})
+
+        result.update({
+            "restored": len(restored),
+            "failed": len(failed),
+            "failures": failed[:limit],
+            "restored_hashes": restored[:limit],
+        })
+        return result
+
+
     def get_relationships(self, file_hash: str) -> Optional[Dict[str, Any]]:
         try:
             client = self._client
