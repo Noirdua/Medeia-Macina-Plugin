@@ -153,7 +153,7 @@ def _libgen_state(fake, h, title="title:tarot card meanings 2"):
 
 
 def test_version_bumped():
-    assert HydrusNetworkPlugin.PLUGIN_VERSION == "1.0.6"
+    assert HydrusNetworkPlugin.PLUGIN_VERSION == "1.0.7"
 
 
 def test_replacing_title_with_itself_keeps_it_current():

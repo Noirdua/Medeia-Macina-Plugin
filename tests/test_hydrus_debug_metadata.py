@@ -45,7 +45,7 @@ def test_debug_metadata_requests_full_raw_hydrus_json():
 
     result = _store(SimpleNamespace(_get=_get)).debug_metadata(FILE_HASH.upper())
 
-    assert HydrusNetworkPlugin.PLUGIN_VERSION == "1.0.6"
+    assert HydrusNetworkPlugin.PLUGIN_VERSION == "1.0.7"
     assert len(calls) == 1
     endpoint, query = calls[0]
     assert endpoint == "/get_files/file_metadata"
