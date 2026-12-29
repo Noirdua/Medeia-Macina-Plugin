@@ -3071,6 +3071,44 @@ class HydrusStoreOperations:
         except Exception:
             return None
 
+
+    def debug_metadata(self, file_hash: str, **kwargs: Any) -> Dict[str, Any]:
+        """Return the raw Hydrus /get_files/file_metadata JSON for one hash.
+
+        Asks Hydrus for the fullest tag picture: every tag service, storage and
+        display tags, notes, detailed known-URL info, the services object and
+        millisecond timestamps. The Hydrus response is returned untouched so it
+        can be inspected for debugging.
+        """
+        normalized = str(file_hash or "").strip().lower()
+        if normalized.startswith("hash:"):
+            normalized = normalized[5:].strip()
+        if not normalized:
+            raise ValueError("A file hash is required.")
+        client = self._client
+        if client is None:
+            raise RuntimeError("Hydrus client unavailable.")
+        query: Dict[str, Any] = {
+            "hashes": json.dumps([normalized]),
+            "include_notes": "true",
+            "include_services_object": "true",
+            "detailed_url_information": "true",
+            "include_milliseconds": "true",
+            "include_service_keys_to_tags": "true",
+            "include_file_url": "true",
+            "include_size": "true",
+            "include_mime": "true",
+            "include_duration": "true",
+        }
+        payload = client._get("/get_files/file_metadata", query=query)
+        return {
+            "hash": normalized,
+            "instance": str(getattr(self, "NAME", "") or ""),
+            "plugin": "hydrusnetwork",
+            "request": {"endpoint": "/get_files/file_metadata", "query": dict(query)},
+            "metadata": payload,
+        }
+
     def get_relationships(self, file_hash: str) -> Optional[Dict[str, Any]]:
         try:
             client = self._client
