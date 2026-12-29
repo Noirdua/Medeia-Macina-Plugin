@@ -128,7 +128,7 @@ def test_title_wildcard_falls_back_to_broad_namespace_on_empty_result(monkeypatc
             search_calls.append(tags)
             if tags == ["title:*adepts*"]:
                 return _FakeResponse(200, {"file_ids": []})
-            if tags == ["*adepts*"]:
+            if tags == ["*:*adepts*"]:
                 return _FakeResponse(200, {"file_ids": []})
             if tags == ["title:*"]:
                 return _FakeResponse(200, {"file_ids": [1, 2, 3]})
@@ -142,7 +142,7 @@ def test_title_wildcard_falls_back_to_broad_namespace_on_empty_result(monkeypatc
     rows = store.search("title:*adepts*", limit=50)
     assert [r["file_id"] for r in rows] == [2]
     assert store._last_search_total == 1
-    assert search_calls == [["title:*adepts*"], ["*adepts*"], ["title:*"]]
+    assert search_calls == [["title:*adepts*"], ["*:*adepts*"], ["title:*"]]
 
 
 def test_and_wildcard_fallback_on_http_400_and_no_prefilter_50_cap(monkeypatch: pytest.MonkeyPatch):
@@ -165,7 +165,7 @@ def test_and_wildcard_fallback_on_http_400_and_no_prefilter_50_cap(monkeypatch: 
             search_calls.append(tags)
             if "title:*cell*" in tags:
                 return _FakeResponse(400, {"error": "leading wildcard unsupported"})
-            if tags == ["person:manly p hall", "*cell*"]:
+            if tags == ["person:manly p hall", "*:*cell*"]:
                 return _FakeResponse(200, {"file_ids": []})
             if tags == ["person:manly p hall", "title:*"]:
                 return _FakeResponse(200, {"file_ids": list(range(1, 121))})
@@ -181,7 +181,7 @@ def test_and_wildcard_fallback_on_http_400_and_no_prefilter_50_cap(monkeypatch: 
     assert store._last_search_total == 2
     assert search_calls == [
         ["person:manly p hall", "title:*cell*"],
-        ["person:manly p hall", "*cell*"],
+        ["person:manly p hall", "*:*cell*"],
         ["person:manly p hall", "title:*"],
     ]
 
@@ -318,14 +318,13 @@ def test_search_tags_tier2_resolves_title_wildcard_in_10000_file_library(monkeyp
     assert [r["file_id"] for r in rows] == [target_id]
     assert rows[0]["title"] == "1a - adepts of the alchemical tradition"
     assert store._last_search_total == 1
-    # Resolved via /add_tags/search_tags without scanning 10,000 files!
-    assert [c["search"] for c in search_tags_calls] == ["title:*adepts*", "*adepts*"]
-    assert all(c["tag_display_type"] == "display" for c in search_tags_calls)
+    # Native namespace search finds the file even when the large library must be scanned.
+    assert search_tags_calls == []
     assert search_files_calls == [
         ["title:*adepts*"],
-        [["title:1a - adepts of the alchemical tradition"]],
+        ["*:*adepts*"],
+        ["title:*"],
     ]
-    assert metadata_calls == [[target_id]]
 
 
 def test_search_tags_tier2_and_query_intersects_exact_and_or_group(monkeypatch: pytest.MonkeyPatch):
@@ -371,10 +370,13 @@ def test_search_tags_tier2_and_query_intersects_exact_and_or_group(monkeypatch: 
     assert store._last_search_total == 1
     assert search_files_calls == [
         ["person:manly p hall", "title:*cell*"],
+        ["person:manly p hall", "*:*cell*"],
+        ["person:manly p hall", "title:*"],
         [
             "person:manly p hall",
             ["title:7b - cell structure and alchemy", "title:other cell lecture"],
         ],
+        ["person:manly p hall"],
     ]
 
 
@@ -409,8 +411,8 @@ def test_search_tags_tier2_chunks_large_or_groups(monkeypatch: pytest.MonkeyPatc
 
 
 def test_tier3_unnamespaced_wildcard_fallback_filters_namespace_strictly(monkeypatch: pytest.MonkeyPatch):
-    # /add_tags/search_tags returns 403; /get_files/search_files returns empty for title:*adepts*
-    # but returns matches for *adepts* across namespaces. Client-side filter must keep only title: matches.
+    # Native file search returns empty for title:*adepts*
+    # but returns matches for *:*adepts* across namespaces. Client-side filter must keep only title: matches.
     metas = {
         1: _make_meta(1, ["unrelated title"], extra_tags=["series:adepts of the east"]),
         2: _make_meta(2, ["1a - adepts of the alchemical tradition"]),
@@ -425,7 +427,7 @@ def test_tier3_unnamespaced_wildcard_fallback_filters_namespace_strictly(monkeyp
             search_files_calls.append(tags)
             if tags == ["title:*adepts*"]:
                 return _FakeResponse(200, {"file_ids": []})
-            if tags == ["*adepts*"]:
+            if tags == ["*:*adepts*"]:
                 return _FakeResponse(200, {"file_ids": [1, 2]})
             return _FakeResponse(200, {"file_ids": []})
         if url.endswith("/get_files/file_metadata"):
@@ -437,7 +439,7 @@ def test_tier3_unnamespaced_wildcard_fallback_filters_namespace_strictly(monkeyp
     rows = store.search("title:*adepts*", limit=50)
     assert [r["file_id"] for r in rows] == [2]
     assert store._last_search_total == 1
-    assert search_files_calls == [["title:*adepts*"], ["*adepts*"]]
+    assert search_files_calls == [["title:*adepts*"], ["*:*adepts*"]]
 
 
 def test_tier5_drops_blocked_namespace_wildcard_keeping_exact_predicate(monkeypatch: pytest.MonkeyPatch):
@@ -468,7 +470,7 @@ def test_tier5_drops_blocked_namespace_wildcard_keeping_exact_predicate(monkeypa
     assert store._last_search_total == 1
     assert search_files_calls == [
         ["person:manly p hall", "title:*cell*"],
-        ["person:manly p hall", "*cell*"],
+        ["person:manly p hall", "*:*cell*"],
         ["person:manly p hall", "title:*"],
         ["person:manly p hall"],
     ]

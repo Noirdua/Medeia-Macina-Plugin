@@ -218,7 +218,7 @@ def _tag_matches_glob(tag: str, glob: str) -> bool:
         if ":" not in tag_l:
             return False
         tns, _, tval = tag_l.partition(":")
-        if tns != gns:
+        if gns != "*" and tns != gns:
             return False
         return fnmatch.fnmatchcase(tval, gval or "*")
     return fnmatch.fnmatchcase(tag_l, glob_l)
@@ -357,8 +357,8 @@ def _search_tags_candidates(pred: str) -> list[str]:
     return candidates
 
 
-def _unnamespaced_wildcard_tags(tags: Sequence[str]) -> list[str]:
-    """Replace namespaced wildcards like title:*adepts* with unnamespaced *adepts*."""
+def _any_namespace_wildcard_tags(tags: Sequence[str]) -> list[str]:
+    """Replace namespaced wildcards like title:*adepts* with any-namespace *:*adepts*."""
     out: list[str] = []
     seen: set[str] = set()
     for raw in tags or []:
@@ -372,7 +372,7 @@ def _unnamespaced_wildcard_tags(tags: Sequence[str]) -> list[str]:
         elif _is_resolvable_wildcard_predicate(pred) and ":" in pred:
             _ns, _, val = pred.partition(":")
             val = val.strip()
-            candidate = val if val else pred
+            candidate = f"*:{val}" if val else pred
         else:
             candidate = pred
         if candidate not in seen:
@@ -2102,13 +2102,13 @@ class HydrusStoreOperations:
             # Parse the query into tags
             # "*" means "match all" - use system:everything tag in Hydrus
             # If query has explicit namespace, use it as a tag search.
-            # If query is free-form, search BOTH:
-            #   - title:*term*  (title: is the only namespace searched implicitly)
-            #   - *term*        (freeform tags; we will filter out other namespace matches client-side)
+            # If query is free-form, search substrings in titles, all namespaces,
+            # and unnamespaced tags.
             tags: list[str] = []
             freeform_union_search: bool = False
             title_predicates: list[str] = []
             freeform_predicates: list[str] = []
+            any_namespace_predicates: list[str] = []
 
             structured_tags = _expand_title_substring_tags(_build_structured_search_tags(query))
 
@@ -2129,13 +2129,16 @@ class HydrusStoreOperations:
             else:
                 freeform_union_search = True
                 if search_terms:
-                    # Hydrus supports wildcard matching primarily as a prefix (e.g., tag*).
-                    # Use per-term prefix matching for both title: and freeform tags.
-                    title_predicates = [f"title:{term}*" for term in search_terms] + exclude_preds
-                    freeform_predicates = [f"{term}*" for term in search_terms] + exclude_preds
+                    # Native substring wildcards: unnamespaced *term* matches only
+                    # unnamespaced tags, while *:*term* matches namespaced tags.
+                    title_predicates = [f"title:*{term}*" for term in search_terms] + exclude_preds
+                    freeform_predicates = [f"*{term}*" for term in search_terms] + exclude_preds
+                    any_namespace_predicates = [f"*:*{term}*" for term in search_terms] + exclude_preds
                 else:
-                    title_predicates = [f"title:{query_lower}*"] + exclude_preds
-                    freeform_predicates = [f"{query_lower}*"] + exclude_preds
+                    core = query_lower.strip("*").strip() or query_lower
+                    title_predicates = [f"title:*{core}*"] + exclude_preds
+                    freeform_predicates = [f"*{core}*"] + exclude_preds
+                    any_namespace_predicates = [f"*:*{core}*"] + exclude_preds
 
             wildcard_globs: list[str] = []
             if tags:
@@ -2145,7 +2148,6 @@ class HydrusStoreOperations:
             results: list[dict[str, Any]] = []
             total_matches: int | None = None
             broad_fallback_used = False
-            resolved_via_exact_tags = False
             has_namespace = ":" in query_lower
 
             def _format_and_filter_meta(meta: Any) -> dict[str, Any] | None:
@@ -2174,14 +2176,19 @@ class HydrusStoreOperations:
                     return None
 
                 if not has_namespace:
-                    freeform_tags = [
-                        t for t in all_tags
-                        if isinstance(t, str) and t and (":" not in t)
-                    ]
-                    searchable_text = (title + " " + " ".join(freeform_tags)).lower()
-                    if query_lower != "*" and search_terms:
-                        for term in search_terms:
-                            if term not in searchable_text:
+                    searchable_values = [str(title or "").lower()]
+                    for t in all_tags:
+                        if isinstance(t, str) and t:
+                            # Match tag values, including secondary titles and every
+                            # namespace, without matching the namespace name itself.
+                            searchable_values.append(t.partition(":")[2].lower() if ":" in t else t.lower())
+                    terms_to_match = search_terms
+                    if not terms_to_match:
+                        core = query_lower.strip("*").strip()
+                        terms_to_match = [core] if core else []
+                    if query_lower != "*" and terms_to_match:
+                        for term in terms_to_match:
+                            if not any(term in value for value in searchable_values):
                                 return None
 
                 source_urls = _known_urls_from_meta(meta)
@@ -2283,7 +2290,7 @@ class HydrusStoreOperations:
                             if any(ch in query_lower for ch in (" ", "'", "-", "_")):
                                 payloads.append(
                                     _search_files_json(
-                                        [f"title:{query_lower}*"],
+                                        [f"title:*{query_lower}*"] + exclude_preds,
                                         return_hashes=False,
                                         return_file_ids=True,
                                     )
@@ -2291,16 +2298,54 @@ class HydrusStoreOperations:
                     except Exception:
                         pass
 
-                    try:
-                        payloads.append(
-                            _search_files_json(
-                                freeform_predicates,
-                                return_hashes=False,
-                                return_file_ids=True,
+                    for predicates in (any_namespace_predicates, freeform_predicates):
+                        try:
+                            payloads.append(
+                                _search_files_json(
+                                    predicates,
+                                    return_hashes=False,
+                                    return_file_ids=True,
+                                )
                             )
-                        )
-                    except Exception:
-                        pass
+                        except Exception:
+                            pass
+
+                    # Multiple terms may occur in different kinds of tags, e.g.
+                    # one in an unnamespaced tag and another in a title.
+                    unique_terms = list(dict.fromkeys(search_terms))
+                    if len(unique_terms) > 1:
+                        combined: list[Any] = [
+                            [f"*{term}*", f"*:*{term}*"] for term in unique_terms
+                        ] + list(exclude_preds)
+                        try:
+                            payloads.append(
+                                _search_files_json(
+                                    combined,
+                                    return_hashes=False,
+                                    return_file_ids=True,
+                                )
+                            )
+                        except Exception:
+                            # Older servers or restricted keys may reject OR groups.
+                            # Intersect individual native searches instead.
+                            intersection: set[int] | None = None
+                            for term in unique_terms:
+                                term_ids: set[int] = set()
+                                for predicate in (f"*{term}*", f"*:*{term}*"):
+                                    try:
+                                        payload = _search_files_json(
+                                            [predicate] + exclude_preds,
+                                            return_hashes=False,
+                                            return_file_ids=True,
+                                        )
+                                        term_ids.update(_extract_search_ids(payload)[0])
+                                    except Exception:
+                                        pass
+                                intersection = term_ids if intersection is None else intersection & term_ids
+                                if not intersection:
+                                    break
+                            if intersection:
+                                payloads.append({"file_ids": sorted(intersection)})
 
                     id_set: set[int] = set()
                     for payload in payloads:
@@ -2318,17 +2363,15 @@ class HydrusStoreOperations:
                     has_resolvable_wildcards = any(
                         _is_resolvable_wildcard_predicate(t) for t in tags
                     )
-                    unnamespaced_tags = (
-                        _unnamespaced_wildcard_tags(tags)
+                    any_ns_tags = (
+                        _any_namespace_wildcard_tags(tags)
                         if has_resolvable_wildcards
                         else []
                     )
-                    can_unnamespace = bool(unnamespaced_tags and unnamespaced_tags != list(tags))
+                    can_any_namespace = bool(any_ns_tags and any_ns_tags != list(tags))
                     broad_tags = _broaden_wildcard_tags(tags) if (wildcard_globs or exclude_terms) else []
                     can_broaden = bool(broad_tags and broad_tags != list(tags))
-                    can_fallback = bool(has_resolvable_wildcards or can_unnamespace or can_broaden)
-                    resolved_via_exact_tags = False
-                    search_tags_authoritative = False
+                    can_fallback = bool(has_resolvable_wildcards or can_any_namespace or can_broaden)
                     primary_error: Exception | None = None
                     search_result: Any = {}
 
@@ -2353,33 +2396,27 @@ class HydrusStoreOperations:
                         else:
                             raise
 
-                    # Tier 2: resolve wildcard predicates via /add_tags/search_tags
-                    # into Hydrus OR-groups so large libraries stay O(matches).
-                    if not file_ids and has_resolvable_wildcards:
-                        resolved_ids, search_tags_authoritative = _resolve_wildcards_via_search_tags(tags)
-                        if search_tags_authoritative:
-                            file_ids = resolved_ids
-                            resolved_via_exact_tags = True
-                            primary_error = None
-
-                    # Tier 3: unnamespaced wildcard (*substr*) + client-side namespace glob filter
-                    # (handles API keys without Add Tags / search_tags permission).
-                    if not file_ids and not search_tags_authoritative and can_unnamespace:
+                    # Tier 2: native any-namespace wildcard + client-side namespace
+                    # glob filter. Keep all other AND predicates unchanged.
+                    if not file_ids and can_any_namespace:
                         try:
-                            unns_result = _search_files_json(
-                                unnamespaced_tags,
+                            any_result = _search_files_json(
+                                any_ns_tags,
                                 return_hashes=False,
                                 return_file_ids=True,
                             )
-                            file_ids, _ = _extract_search_ids(unns_result)
+                            file_ids, _ = _extract_search_ids(any_result)
                             if file_ids:
                                 broad_fallback_used = True
                                 primary_error = None
                         except Exception:
                             pass
 
-                    # Tier 4: broad namespace wildcard (ns:*) + exact AND predicates.
-                    if not file_ids and not search_tags_authoritative and can_broaden:
+                    # Tier 3: broad namespace wildcard (ns:*) + exact AND predicates.
+                    broad_error: Exception | None = None
+                    failed_broad = False
+                    autocomplete_ok = False
+                    if not file_ids and can_broaden:
                         try:
                             broad_result = _search_files_json(
                                 broad_tags,
@@ -2390,20 +2427,29 @@ class HydrusStoreOperations:
                             if file_ids:
                                 broad_fallback_used = True
                                 primary_error = None
-                        except Exception:
-                            if primary_error is not None:
-                                raise primary_error
-                            raise
+                        except Exception as exc:
+                            broad_error = exc
+                            failed_broad = True
+
+                    # Tier 4: /add_tags/search_tags is autocomplete, so its results
+                    # may be empty or incomplete. Use it only as a supplement to the
+                    # final native search, never as an authoritative result.
+                    if not file_ids and has_resolvable_wildcards:
+                        resolved_ids, autocomplete_ok = _resolve_wildcards_via_search_tags(tags)
+                        if autocomplete_ok and resolved_ids:
+                            file_ids = list(resolved_ids)
+                            broad_fallback_used = True
+                            primary_error = None
 
                     # Tier 5: drop pure ns:* if blocked by Hydrus service rules, keeping exact
                     # AND predicates (or system:everything if none).
-                    if not file_ids and not search_tags_authoritative and wildcard_globs:
+                    if can_fallback and wildcard_globs and (not file_ids or autocomplete_ok):
                         everything_tags = _drop_namespace_wildcards(broad_tags or tags)
                         if (
                             everything_tags
                             and everything_tags != list(tags)
                             and everything_tags != list(broad_tags)
-                            and everything_tags != list(unnamespaced_tags)
+                            and everything_tags != list(any_ns_tags)
                         ):
                             try:
                                 ev_result = _search_files_json(
@@ -2411,12 +2457,19 @@ class HydrusStoreOperations:
                                     return_hashes=False,
                                     return_file_ids=True,
                                 )
-                                file_ids, _ = _extract_search_ids(ev_result)
-                                if file_ids:
+                                extra_ids, _ = _extract_search_ids(ev_result)
+                                if extra_ids:
+                                    file_ids = list(dict.fromkeys([*file_ids, *extra_ids]))
                                     broad_fallback_used = True
                                     primary_error = None
                             except Exception:
                                 pass
+
+                    if failed_broad and not file_ids:
+                        if primary_error is not None:
+                            raise primary_error
+                        assert broad_error is not None
+                        raise broad_error
 
                     if not file_ids and primary_error is not None:
                         raise primary_error
@@ -2427,7 +2480,7 @@ class HydrusStoreOperations:
                         print(f"{self._log_prefix()} search returned no ids for {query!r} tags={tags!r} payload={str(search_result)[:300]}", file=sys.stderr)
 
                 needs_client_filter = bool(
-                    (wildcard_globs and not resolved_via_exact_tags)
+                    wildcard_globs
                     or exclude_terms
                     or ext_filter
                     or freeform_union_search
