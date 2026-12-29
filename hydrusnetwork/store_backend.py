@@ -3396,6 +3396,343 @@ class HydrusStoreOperations:
         return result
 
 
+    # ------------------------------------------------------------------
+    # Maintenance: bulk tag editor
+    # ------------------------------------------------------------------
+
+    _BULK_METADATA_BATCH = 256
+    _BULK_WRITE_BATCH = 100
+    _BULK_OPS = ("add", "remove", "rename")
+
+    @staticmethod
+    def _bulk_norm_tag(tag: Any) -> str:
+        """Hydrus stores tags lowercased with collapsed whitespace."""
+        return " ".join(str(tag or "").split()).lower()
+
+    @classmethod
+    def _bulk_tag_list(cls, tags: Any) -> List[str]:
+        if tags is None:
+            return []
+        if isinstance(tags, str):
+            raw: List[Any] = re.split(r"[\n,]+", tags)
+        elif isinstance(tags, SequenceABC):
+            raw = list(tags)
+        else:
+            raw = [tags]
+        out: List[str] = []
+        for item in raw:
+            text = cls._bulk_norm_tag(item)
+            if text and text not in out and text not in (":", "*"):
+                out.append(text)
+        return out
+
+    def _bulk_query_tags(self, query: Any) -> List[Any]:
+        """Translate a Medeia search query into Hydrus /get_files/search_files predicates."""
+        text = str(query or "").strip()
+        if not text:
+            raise ValueError("Bulk tag edit needs a search query. Use * for all files.")
+        lowered = text.lower()
+        if lowered in ("*", "system:everything"):
+            return ["system:everything"]
+        structured = _expand_title_substring_tags(_build_structured_search_tags(lowered))
+        if structured:
+            return list(structured)
+        if ":" in lowered:
+            return [lowered]
+        terms = [t for t in re.findall(r"[a-z0-9]+", lowered) if t] or [lowered.strip("*")]
+        # Free text: each term must appear in a title, an unnamespaced tag or any namespace.
+        return [[f"title:*{term}*", f"*{term}*", f"*:*{term}*"] for term in terms]
+
+    @classmethod
+    def _bulk_service_tags(cls, meta: Mapping) -> Dict[str, Dict[str, Any]]:
+        """service key -> {"name", "local", "tags": set(current/pending storage tags)}."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for key, entry in cls._restore_service_maps(meta).items():
+            source = entry.get("storage") if isinstance(entry.get("storage"), Mapping) else entry.get("display")
+            tags = {cls._bulk_norm_tag(t) for t in cls._restore_status_tags(source, ("0", "1"))}
+            name = str(entry.get("name") or "")
+            svc_type = entry.get("type")
+            out[key] = {"name": name, "type": svc_type, "tags": {t for t in tags if t}}
+        return out
+
+    def bulk_edit_tags(
+        self,
+        query: str,
+        op: str,
+        tags: Any = None,
+        new_tag: Optional[str] = None,
+        service: str = "my tags",
+        dry_run: bool = True,
+        sample_limit: int = 50,
+    ) -> Dict[str, Any]:
+        """Add, remove or rename tags on the files matched by a Hydrus search query.
+
+        op "add": add each tag to the target tag service (default "my tags").
+        op "remove": delete each tag from every local tag service where it is current/pending.
+        op "rename": tags[0] (or "ns:*" / "ns:" for a whole namespace) -> new_tag; the new
+        tag is added to the target service and the old one deleted from local tag services.
+        Only current (0) and pending (1) tags decide what a file has. Deletes and adds are
+        sent as separate requests, deletes first, and a tag that is also being added to the
+        same file is never deleted (compared case-insensitively).
+        """
+        client = self._client
+        if client is None:
+            raise RuntimeError("Hydrus client unavailable.")
+        op = str(op or "").strip().lower()
+        if op not in self._BULK_OPS:
+            raise ValueError("Operation must be one of: add, remove, rename.")
+        tag_list = self._bulk_tag_list(tags)
+        if not tag_list:
+            raise ValueError("At least one tag is required.")
+        new_norm = self._bulk_norm_tag(new_tag)
+        namespace_rename = False
+        old_ns = ""
+        new_ns = ""
+        if op == "rename":
+            if len(tag_list) != 1:
+                raise ValueError("Rename takes exactly one old tag.")
+            old = tag_list[0]
+            if not new_norm:
+                raise ValueError("Rename needs a new tag.")
+            if old.endswith(":*") or (old.endswith(":") and old != ":"):
+                namespace_rename = True
+                old_ns = old.rstrip("*").rstrip(":")
+                new_ns = new_norm.rstrip("*").rstrip(":")
+                if not old_ns or not new_ns or ":" in new_ns:
+                    raise ValueError("Namespace rename needs 'oldns:*' and 'newns:'.")
+                if old_ns == new_ns:
+                    raise ValueError("Old and new namespace are the same.")
+            elif old == new_norm:
+                raise ValueError("Old and new tag are the same.")
+        service_name = str(service or "my tags").strip() or "my tags"
+
+        local_services = self._local_tag_services()
+        local_keys = {key: name for name, key in local_services if key}
+        target_key = None
+        for name, key in local_services:
+            if name.strip().lower() == service_name.lower():
+                target_key = key
+                break
+        if not target_key:
+            target_key = self._get_service_key(service_name)
+        if not target_key and not dry_run:
+            raise ValueError("Could not find the Hydrus tag service '" + service_name + "'.")
+
+        search_tags = self._bulk_query_tags(query)
+        search = client.search_files(search_tags, return_file_ids=True, return_hashes=True)
+        raw_ids = search.get("file_ids") if isinstance(search, Mapping) else None
+        file_ids: List[int] = []
+        for value in raw_ids or []:
+            try:
+                file_ids.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        matched_hashes = [str(h).strip().lower() for h in ((search.get("hashes") if isinstance(search, Mapping) else None) or [])]
+
+        def _plan(meta: Mapping) -> Optional[Dict[str, Any]]:
+            per_service = self._bulk_service_tags(meta)
+            current: set = set()
+            for entry in per_service.values():
+                current |= entry["tags"]
+            adds: List[str] = []
+            removes: List[str] = []
+            if op == "add":
+                adds = [t for t in tag_list if t not in current]
+            elif op == "remove":
+                removes = [t for t in tag_list if t in current]
+            else:
+                if namespace_rename:
+                    prefix = old_ns + ":"
+                    olds = sorted(t for t in current if t.startswith(prefix) and len(t) > len(prefix))
+                    pairs = [(t, new_ns + t[len(prefix) - 1:]) for t in olds]
+                else:
+                    pairs = [(tag_list[0], new_norm)] if tag_list[0] in current else []
+                for old_t, new_t in pairs:
+                    if new_t not in current and new_t not in adds:
+                        adds.append(new_t)
+                    if old_t not in removes:
+                        removes.append(old_t)
+            # Never delete a tag that is also being added (Hydrus compares case-insensitively).
+            add_keys = {t for t in adds}
+            removes = [t for t in removes if t not in add_keys]
+            if not adds and not removes:
+                return None
+            delete_by_service: Dict[str, List[str]] = {}
+            if removes:
+                for key, entry in per_service.items():
+                    is_local = key in local_keys if local_keys else (entry.get("type") == 5)
+                    if not is_local:
+                        continue
+                    hits = [t for t in removes if t in entry["tags"]]
+                    if hits:
+                        delete_by_service[key] = hits
+                if not delete_by_service and removes and not local_keys:
+                    pass
+            title = ""
+            for t in sorted(current):
+                if t.startswith("title:") and len(t) > 6:
+                    title = t[6:].strip()
+                    break
+            before = sorted(current)
+            after = sorted((current - set(removes)) | set(adds))
+            relevant = set(adds) | set(removes)
+            return {
+                "title": title,
+                "adds": adds,
+                "removes": removes,
+                "delete_by_service": delete_by_service,
+                "before": before,
+                "after": after,
+                "relevant_before": [t for t in before if t in relevant or t in set(removes)],
+            }
+
+        plans: List[Dict[str, Any]] = []
+        matched = 0
+        batch = self._BULK_METADATA_BATCH
+        use_ids = bool(file_ids)
+        source: List[Any] = file_ids if use_ids else matched_hashes
+        for offset in range(0, len(source), batch):
+            chunk = source[offset : offset + batch]
+            if use_ids:
+                payload = client.fetch_file_metadata(file_ids=chunk, include_service_keys_to_tags=True)
+            else:
+                payload = client.fetch_file_metadata(hashes=chunk, include_service_keys_to_tags=True)
+            for meta in (payload.get("metadata") if isinstance(payload, Mapping) else None) or []:
+                if not isinstance(meta, Mapping):
+                    continue
+                matched += 1
+                plan = _plan(meta)
+                if plan is None:
+                    continue
+                file_hash = str(meta.get("hash") or "").strip().lower()
+                if file_hash:
+                    plan["hash"] = file_hash
+                    plans.append(plan)
+
+        limit = max(0, int(sample_limit))
+        result: Dict[str, Any] = {
+            "instance": str(getattr(self, "NAME", "") or ""),
+            "plugin": "hydrusnetwork",
+            "dry_run": bool(dry_run),
+            "query": str(query or ""),
+            "search_tags": search_tags,
+            "op": op,
+            "tags": tag_list,
+            "new_tag": new_norm if op == "rename" else None,
+            "namespace_rename": namespace_rename,
+            "target_service": service_name,
+            "tag_services": [name for name, _key in local_services],
+            "matched": matched,
+            "count": len(plans),
+            "samples": [
+                {
+                    "hash": p["hash"],
+                    "title": p["title"],
+                    "before": p["before"][:60],
+                    "after": p["after"][:60],
+                    "add": p["adds"],
+                    "remove": p["removes"],
+                }
+                for p in plans[:limit]
+            ],
+        }
+        if dry_run:
+            return result
+
+        def _write(hashes: List[str], key: str, *, add: Optional[List[str]] = None, remove: Optional[List[str]] = None) -> None:
+            if add:
+                client.mutate_tags_by_key(list(hashes), str(key), add_tags=list(add))
+            if remove:
+                deleter = getattr(client, "delete_tags_by_key", None)
+                if callable(deleter):
+                    deleter(list(hashes), list(remove), str(key))
+                else:
+                    client.mutate_tags_by_key(list(hashes), str(key), remove_tags=list(remove))
+
+        failed: Dict[str, str] = {}
+        # 1) Deletes first, grouped by (service, tags).
+        delete_groups: Dict[Tuple[str, Tuple[str, ...]], List[str]] = {}
+        for p in plans:
+            for key, hits in p["delete_by_service"].items():
+                delete_groups.setdefault((key, tuple(sorted(hits))), []).append(p["hash"])
+        for (key, hits), hashes in delete_groups.items():
+            for start in range(0, len(hashes), self._BULK_WRITE_BATCH):
+                part = hashes[start : start + self._BULK_WRITE_BATCH]
+                try:
+                    _write(part, key, remove=list(hits))
+                except Exception as exc:
+                    debug(self._log_prefix() + " bulk tag delete batch failed: " + str(exc))
+                    for one in part:
+                        try:
+                            _write([one], key, remove=list(hits))
+                        except Exception as last:
+                            failed[one] = "Delete failed: " + str(last)
+        # 2) Adds last, to the target service.
+        add_groups: Dict[Tuple[str, ...], List[str]] = {}
+        for p in plans:
+            if p["adds"] and p["hash"] not in failed:
+                add_groups.setdefault(tuple(sorted(p["adds"])), []).append(p["hash"])
+        for adds_key, hashes in add_groups.items():
+            for start in range(0, len(hashes), self._BULK_WRITE_BATCH):
+                part = hashes[start : start + self._BULK_WRITE_BATCH]
+                try:
+                    _write(part, str(target_key), add=list(adds_key))
+                except Exception as exc:
+                    debug(self._log_prefix() + " bulk tag add batch failed: " + str(exc))
+                    for one in part:
+                        try:
+                            _write([one], str(target_key), add=list(adds_key))
+                        except Exception as last:
+                            failed[one] = "Add failed: " + str(last)
+
+        # 3) Verify a sample of the changed files.
+        candidates = [p for p in plans if p["hash"] not in failed]
+        sample = candidates[: max(limit, 50)] if limit else candidates[:50]
+        verified = 0
+        if sample:
+            by_hash = {p["hash"]: p for p in sample}
+            try:
+                payload = client.fetch_file_metadata(hashes=[p["hash"] for p in sample], include_service_keys_to_tags=True)
+                metas = (payload.get("metadata") if isinstance(payload, Mapping) else None) or []
+            except Exception:
+                metas = []
+            for meta in metas:
+                if not isinstance(meta, Mapping):
+                    continue
+                h = str(meta.get("hash") or "").strip().lower()
+                p = by_hash.get(h)
+                if p is None:
+                    continue
+                current = set()
+                for entry in self._bulk_service_tags(meta).values():
+                    current |= entry["tags"]
+                missing = [t for t in p["adds"] if t not in current]
+                still = [t for t in p["removes"] if t in current]
+                if missing or still:
+                    problems = []
+                    if missing:
+                        problems.append("not added: " + ", ".join(missing))
+                    if still:
+                        problems.append("still present: " + ", ".join(still))
+                    failed[h] = "Verification failed (" + "; ".join(problems) + ")."
+                else:
+                    verified += 1
+
+        changed = [p["hash"] for p in plans if p["hash"] not in failed]
+        by_plan = {p["hash"]: p for p in plans}
+        result.update({
+            "changed": len(changed),
+            "failed": len(failed),
+            "failures": [
+                {"hash": h, "title": by_plan.get(h, {}).get("title", ""), "error": err}
+                for h, err in list(failed.items())[:limit or 50]
+            ],
+            "verified": verified,
+            "verify_sample": len(sample),
+        })
+        return result
+
+
     def get_relationships(self, file_hash: str) -> Optional[Dict[str, Any]]:
         try:
             client = self._client
