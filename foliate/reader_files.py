@@ -13,6 +13,7 @@ import requests
 
 BOOK_EXTENSIONS = {
     "epub", "mobi", "azw", "azw3", "prc", "fb2", "fbz", "cbz", "pdf",
+    "djvu", "djv",
 }
 BOOK_MIMES = {
     "epub": "application/epub+zip",
@@ -24,6 +25,8 @@ BOOK_MIMES = {
     "fbz": "application/x-zip-compressed-fb2",
     "cbz": "application/vnd.comicbook+zip",
     "pdf": "application/pdf",
+    "djvu": "image/vnd.djvu",
+    "djv": "image/vnd.djvu",
 }
 BOOK_MIME_TYPES = {
     "application/epub+zip",
@@ -34,6 +37,10 @@ BOOK_MIME_TYPES = {
     "application/vnd.comicbook+zip",
     "application/x-cbz",
     "application/x-zip-compressed-fb2",
+    "image/vnd.djvu",
+    "image/x-djvu",
+    "application/vnd.djvu",
+    "application/x-djvu",
 }
 
 
@@ -253,3 +260,47 @@ def reader_settings(config=None) -> dict:
             value = value.strip().lower() not in {"", "0", "false", "no", "off"}
         settings[key] = bool(value) if value is not None else defaults[key]
     return settings
+
+
+def resolve_book_source(
+    *,
+    path: str = "",
+    url: str = "",
+    file_hash: str = "",
+    instance: str = "",
+    filename_hint: str = "",
+) -> Path:
+    """Find a local copy of a book from a path, an http(s) URL, or a Hydrus hash.
+
+    Remote files are downloaded once into the reader cache. Raises ValueError
+    when the book cannot be found.
+    """
+    raw_path = str(path or "").strip()
+    raw_url = str(url or "").strip()
+    if raw_path and not raw_url and raw_path.lower().startswith(("http://", "https://")):
+        raw_url, raw_path = raw_path, ""
+    if raw_path:
+        target = Path(raw_path).expanduser()
+        if target.is_file():
+            return target
+        if not file_hash:
+            raise ValueError("Book file not found.")
+    if raw_url:
+        file_path, _content_type, _filename = cached_remote_book(
+            raw_url,
+            instance=instance,
+            filename_hint=filename_hint,
+        )
+        return file_path
+    if file_hash:
+        from PluginCore.registry import get_plugin
+        from SYS.config import load_config
+
+        hydrus = get_plugin("hydrusnetwork", load_config())
+        if hydrus is None:
+            raise ValueError("Hydrus is not available to fetch this book.")
+        downloaded = hydrus.download_hash_to_temp(file_hash, store_name=instance or None)
+        if downloaded is None:
+            raise ValueError("Could not download the book from Hydrus.")
+        return Path(downloaded)
+    raise ValueError("A book path, URL, or hash is required.")

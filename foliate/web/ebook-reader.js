@@ -683,6 +683,55 @@ const createRangeFile = async (url, filename, mime) => {
     }
 }
 
+
+const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[ch]))
+
+const showReaderMessage = (heading, detail) => {
+    dropTarget.style.visibility = 'visible'
+    dropTarget.innerHTML = `<div><h1>${escapeHtml(heading)}</h1><p style="max-width:34em;margin:0.5em auto;padding:0 16px;overflow-wrap:anywhere">${escapeHtml(detail)}</p></div>`
+}
+
+const waitForDjvuConversion = async src => {
+    const statusUrl = new URL(src, location.href)
+    if (!/\/reader\/file\/?$/.test(statusUrl.pathname)) {
+        throw new Error('DjVu books can only be opened through the Medeia API reader.')
+    }
+    statusUrl.pathname = statusUrl.pathname.replace(/\/reader\/file\/?$/, '/reader/djvu-status')
+    let first = true
+    const started = Date.now()
+    for (;;) {
+        if (first) statusUrl.searchParams.set('retry', '1')
+        else statusUrl.searchParams.delete('retry')
+        let response
+        try {
+            response = await fetch(statusUrl.toString(), { cache: 'no-store' })
+        } catch (error) {
+            throw new Error(`Could not reach the API to convert this DjVu book: ${error?.message || error}`)
+        }
+        first = false
+        let data = {}
+        try { data = await response.json() } catch {}
+        if (response.status === 404 && !data?.state) {
+            throw new Error('This Medeia API does not support DjVu yet. Update the API and the foliate plugin.')
+        }
+        if (data?.state === 'ready') {
+            showReaderMessage('Opening book…', '')
+            return
+        }
+        if (data?.state === 'error' || (!response.ok && data?.state !== 'converting')) {
+            throw new Error(data?.error || `Could not convert this DjVu book (${response.status}).`)
+        }
+        const page = Number(data?.page) || 0
+        const pages = Number(data?.pages) || 0
+        const seconds = Math.round((Date.now() - started) / 1000)
+        const progress = pages ? `page ${Math.min(pages, Math.max(1, page))} of ${pages}` : 'starting'
+        showReaderMessage('Converting DjVu…', `Preparing this book for the reader (${progress}, ${seconds}s). Large books can take a while; the result is cached for next time.`)
+        await new Promise(resolve => setTimeout(resolve, 1000))
+    }
+}
+
 const params = new URLSearchParams(location.search)
 const src = params.get('src') || params.get('url')
 const filename = params.get('filename') || 'book.epub'
@@ -709,8 +758,18 @@ if (src) {
                 return ''
             }
         }
-        const lowerName = String(filename || '').toLowerCase()
-        const isPdf = String(mime || '').toLowerCase() === 'application/pdf'
+        let lowerName = String(filename || '').toLowerCase()
+        let readerMime = String(mime || '')
+        const isDjvu = lowerName.endsWith('.djvu') || lowerName.endsWith('.djv')
+            || readerMime.toLowerCase().includes('djvu')
+        if (isDjvu) {
+            // DjVu is converted to PDF by the API (DjVuLibre) and then opened
+            // with the normal PDF reader and its usual controls.
+            await waitForDjvuConversion(src)
+            readerMime = 'application/pdf'
+            lowerName = lowerName.replace(/\.djvu?$/, '') + '.pdf'
+        }
+        const isPdf = readerMime.toLowerCase() === 'application/pdf'
             || lowerName.endsWith('.pdf')
         if (isPdf) {
             // Load PDFs through byte-range requests instead of one large fetch.
@@ -732,6 +791,7 @@ if (src) {
             }
             const { makeBook } = await import('./foliate/view.js')
             await open(await makeBook(rangeFile))
+            if (isDjvu && readerTitle) document.title = readerTitle
         } else {
             let response
             try {

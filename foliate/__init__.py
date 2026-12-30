@@ -14,20 +14,24 @@ from PluginCore.base import Plugin
 class FoliatePlugin(Plugin):
     PLUGIN_NAME = "foliate"
     PLUGIN_ALIASES = ("foliate-js", "ebook")
-    PLUGIN_VERSION = "0.1.0"
-    PLUGIN_DESCRIPTION = "Open EPUB, MOBI/AZW3, FB2, CBZ, and PDF books in the built-in foliate-js ebook reader."
+    PLUGIN_VERSION = "0.2.0"
+    PLUGIN_DESCRIPTION = "Open EPUB, MOBI/AZW3, FB2, CBZ, PDF, and DjVu books in the built-in foliate-js ebook reader."
     PLUGIN_AUTHOR = "Medeia"
     SUPPORTED_CMDLETS = frozenset()
     EXPOSE_AS_FILE_PROVIDER = False
     HTTP_ROUTES = {
         "GET /config": "http_config",
+        "POST /djvu-text": "http_djvu_text",
+        "POST /text-note": "http_text_note",
     }
     CONFIG_HELP = (
         "Foliate-js is bundled in the Medeia GUI. Click the book icon on a book file's detail card to open it in a reader tab.",
-        "Supported formats: EPUB, MOBI, AZW/AZW3, PRC, FB2/FBZ, CBZ, and PDF.",
+        "Supported formats: EPUB, MOBI, AZW/AZW3, PRC, FB2/FBZ, CBZ, PDF, and DjVu.",
+        "DjVu books are converted to PDF on the API computer with DjVuLibre (ddjvu) and opened in the same reader. "
+        "Windows: winget install --id DjVuLibre.DjView -e . Linux: sudo apt install djvulibre-bin.",
     )
 
-    BOOK_EXTENSIONS = ("epub", "mobi", "azw", "azw3", "prc", "fb2", "fbz", "cbz", "pdf")
+    BOOK_EXTENSIONS = ("epub", "mobi", "azw", "azw3", "prc", "fb2", "fbz", "cbz", "pdf", "djvu", "djv")
     BOOK_MIME_TYPES = (
         "application/epub+zip",
         "application/pdf",
@@ -36,6 +40,9 @@ class FoliatePlugin(Plugin):
         "application/x-fictionbook+xml",
         "application/vnd.comicbook+zip",
         "application/x-cbz",
+        "image/vnd.djvu",
+        "image/x-djvu",
+        "application/vnd.djvu",
     )
 
     @classmethod
@@ -95,6 +102,50 @@ class FoliatePlugin(Plugin):
 
         return {"ok": True, "settings": reader_settings(load_config())}
 
+    def http_djvu_text(self, request: Dict[str, Any] | None = None) -> Any:
+        """Extract the embedded text layer of a DjVu book with djvutxt."""
+        from .djvu import DjVuError, extract_djvu_text, looks_like_djvu
+        from .reader_files import resolve_book_source
+
+        body = (request or {}).get("body") if isinstance(request, dict) else {}
+        if not isinstance(body, dict):
+            body = {}
+        try:
+            source = resolve_book_source(
+                path=str(body.get("path") or ""),
+                url=str(body.get("url") or ""),
+                file_hash=str(body.get("hash") or ""),
+                instance=str(body.get("instance") or ""),
+            )
+            if not looks_like_djvu(source, str(body.get("path") or ""), str(body.get("url") or "")):
+                return 400, {"ok": False, "error": "This file is not a DjVu book."}
+            return 200, extract_djvu_text(source)
+        except DjVuError as exc:
+            return exc.status, {"ok": False, "error": str(exc), "missing_djvulibre": exc.missing_tool}
+        except ValueError as exc:
+            return 400, {"ok": False, "error": str(exc)}
+
+    def http_text_note(self, request: Dict[str, Any] | None = None) -> Any:
+        """Extract a PDF/EPUB/DjVu book's text and save it as the Hydrus note "text"."""
+        from .text_note import TextNoteError, save_text_note
+
+        body = (request or {}).get("body") if isinstance(request, dict) else {}
+        if not isinstance(body, dict):
+            body = {}
+        overwrite = body.get("overwrite")
+        if isinstance(overwrite, str):
+            overwrite = overwrite.strip().lower() in {"1", "true", "yes"}
+        try:
+            return 200, save_text_note(
+                file_hash=str(body.get("hash") or ""),
+                instance=str(body.get("instance") or ""),
+                path=str(body.get("path") or ""),
+                url=str(body.get("url") or ""),
+                overwrite=bool(overwrite),
+            )
+        except TextNoteError as exc:
+            return exc.status, {"ok": False, "error": str(exc)}
+
     def test_connection(
         self,
         *,
@@ -103,10 +154,15 @@ class FoliatePlugin(Plugin):
         timeout: float = 5.0,
     ) -> Dict[str, Any]:
         _ = instance, values, timeout
+        from .djvu import find_djvu_tool
+
         return {
             "ok": True,
             "plugin": "foliate",
             "status": "ok",
-            "detail": "foliate-js ebook reader is bundled with the Medeia GUI and ready.",
+            "detail": (
+                "foliate-js ebook reader is bundled with the Medeia GUI and ready."
+                + ("" if find_djvu_tool("ddjvu") else " DjVu needs DjVuLibre (ddjvu), which was not found.")
+            ),
             "formats": list(self.BOOK_EXTENSIONS),
         }
