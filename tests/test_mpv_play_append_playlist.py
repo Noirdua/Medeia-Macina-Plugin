@@ -185,7 +185,7 @@ def test_mpv_not_running_launches_with_items_in_order(env):
 
 def test_plugin_version_bumped(mpv_pkg):
     _commands, init = mpv_pkg
-    assert init.Mpv.PLUGIN_VERSION == "2026-12-28.1"
+    assert init.Mpv.PLUGIN_VERSION == "2026-12-30.1"
 
 
 def test_http_play_defaults_to_append_and_honours_replace(mpv_pkg, monkeypatch):

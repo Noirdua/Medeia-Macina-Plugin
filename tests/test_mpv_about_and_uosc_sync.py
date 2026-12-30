@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MPV = ROOT / "mpv"
 CONFIG = MPV / "portable_config"
 MAIN_LUA = MPV / "LUA" / "main.lua"
-NEW_VERSION = "2026-12-28.1"
+NEW_VERSION = "2026-12-30.1"
 
 _spec = importlib.util.spec_from_file_location("medeia_mpv_uosc_support", MPV / "uosc_support.py")
 assert _spec is not None and _spec.loader is not None

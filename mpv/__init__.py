@@ -37,13 +37,14 @@ def _call_play(func, *args, **kwargs):
 class Mpv(Plugin):
     PLUGIN_NAME = "mpv"
     PLUGIN_DEPENDS = ("ytdlp",)
-    PLUGIN_VERSION = "2026-12-28.1"
+    PLUGIN_VERSION = "2026-12-30.1"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Play media in mpv with Medeia Lua UI, playlists, and pipeline helper."
     PLUGIN_ALIASES = (".mpv", ".pipe")
     EXPOSE_AS_FILE_PROVIDER = False
     HTTP_ROUTES = {
         "POST /play": "http_play",
+        "POST /client-link": "http_client_link",
     }
     PLUGIN_UPLOADS = (
         {
@@ -83,6 +84,12 @@ class Mpv(Plugin):
 
     def validate(self) -> bool:
         return True
+
+    def http_client_link(self, request: dict) -> tuple[int, dict]:
+        """Return a link that opens the item in a player on the client device."""
+        from .client_links import client_link_payload
+
+        return client_link_payload(request if isinstance(request, dict) else {})
 
     def http_play(self, request: dict) -> tuple[int, dict]:
         body = request.get("body") if isinstance(request, dict) else {}
