@@ -121,3 +121,40 @@ def test_filename_sanitised():
     links = _links()
     assert links._filename_for("a/b:c?", "x.mkv") == "a_b_c_.mkv"
     assert unquote("Tarot%20meanings") == "Tarot meanings"
+
+
+def test_ios_link_matches_original_javascript_encoding():
+    import json
+    import shutil
+    import subprocess
+
+    links = _links()
+    title = "Tarot (Part 1)! It's *special*? / 日本語 & more"
+    st, payload = _plugin().handle_http_route(
+        "POST", "/client-link",
+        body={"path": HYDRUS, "title": title, "platform": "ios",
+              "base_url": "http://100.115.180.25:8765"},
+        headers={"Host": "127.0.0.1:8765", "X-Medeia-Token": "token!'()*"},
+    )
+    assert st == 200
+    assert payload["stream_url"].startswith("http://100.115.180.25:8765/media/stream/")
+    assert parse_qs(urlparse(payload["stream_url"]).query)["token"] == ["token!'()*"]
+    assert parse_qs(urlparse(payload["href"]).query)["filename"] == [title]
+    assert payload["links"]["ios"] == payload["href"]
+
+    node = shutil.which("node")
+    if node:
+        script = (
+            "const [u,f]=JSON.parse(process.argv[1]);"
+            "process.stdout.write('vlc-x-callback://x-callback-url/stream?url='+encodeURIComponent(u)"
+            "+(f?'&filename='+encodeURIComponent(f):''));"
+        )
+        expected = subprocess.check_output(
+            [node, "-e", script, json.dumps([payload["stream_url"], title])], text=True
+        )
+        assert payload["href"] == expected
+
+    assert links.build_vlc_url("http://host/a?x=1&y=2", "") == (
+        "vlc-x-callback://x-callback-url/stream?url=http%3A%2F%2Fhost%2Fa%3Fx%3D1%26y%3D2"
+    )
+    assert links._vlc_filename("", {"url": "http://host/folder/My%20Video.mp4"}) == "My Video.mp4"

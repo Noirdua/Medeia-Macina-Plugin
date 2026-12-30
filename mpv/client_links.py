@@ -17,7 +17,7 @@ import base64
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 STREAM_PATH = "/media/stream"
 
@@ -113,11 +113,42 @@ def _b64url(text: str) -> str:
     return base64.urlsafe_b64encode(text.encode("utf-8")).decode("ascii").rstrip("=")
 
 
+def _encode_uri_component(value: str) -> str:
+    """Encode exactly like JavaScript's encodeURIComponent."""
+    return quote(value, safe="!'()*")
+
+
+def _vlc_filename(title: str, source: Dict[str, Any]) -> str:
+    """Use the title itself, as hydrusnetwork-player did for VLC on iOS."""
+    trimmed = str(title or "").strip()
+    usable = bool(trimmed) and not re.fullmatch(r"(?:file|hydrus(?:[\s-]+file)?)\s*[-:#]*\s*\d+", trimmed, re.I)
+    if usable:
+        try:
+            parsed = urlparse(trimmed)
+            if parsed.scheme.lower() in ("http", "https") and (parsed.netloc or trimmed.lower().startswith(("http:", "https:"))):
+                usable = False
+        except ValueError:
+            pass
+    if usable:
+        return trimmed
+    raw = str(source.get("url") or source.get("path") or "")
+    try:
+        parsed = urlparse(raw)
+        file_id = (parse_qs(parsed.query).get("file_id") or [""])[0]
+        if file_id:
+            return f"Hydrus File {file_id}"
+        segments = [part for part in parsed.path.split("/") if part]
+        return unquote(segments[-1]) if segments else "Media"
+    except ValueError:
+        return "Media"
+
+
 def build_vlc_url(stream_url: str, filename: str = "") -> str:
-    url = f"vlc-x-callback://x-callback-url/stream?url={quote(stream_url, safe='')}"
-    if filename:
-        url += f"&filename={quote(filename, safe='')}"
-    return url
+    # Keep byte-for-byte compatible with hydrusnetwork-player src/utils/externalPlayers.ts.
+    url = f"vlc-x-callback://x-callback-url/stream?url={_encode_uri_component(stream_url)}"
+    if not filename:
+        return url
+    return f"{url}&filename={_encode_uri_component(filename)}"
 
 
 def build_android_intent_url(stream_url: str, title: str = "", mime_hint: str = "") -> str:
@@ -155,7 +186,7 @@ def build_mpv_handler_url(stream_url: str, title: str = "") -> str:
 
 def wrap_for_platform(platform: str, stream_url: str, title: str = "", filename: str = "", mime: str = "") -> Tuple[str, str]:
     if platform == "ios":
-        return build_vlc_url(stream_url, filename), "VLC"
+        return build_vlc_url(stream_url, title or filename), "VLC"
     if platform == "android":
         return build_android_intent_url(stream_url, title or filename, mime), "mpv"
     return build_mpv_handler_url(stream_url, title or filename), "mpv"
@@ -245,7 +276,11 @@ def client_link_payload(request: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
     title = source.get("title") or ""
     filename = source.get("filename") or ""
     mime = source.get("mime") or ""
-    href, app_name = wrap_for_platform(platform, stream_url, title, filename, mime)
+    vlc_link = build_vlc_url(stream_url, _vlc_filename(title, source))
+    if platform == "ios":
+        href, app_name = vlc_link, "VLC"
+    else:
+        href, app_name = wrap_for_platform(platform, stream_url, title, filename, mime)
     payload: Dict[str, Any] = {
         "ok": True,
         "target": "client",
@@ -256,7 +291,7 @@ def client_link_payload(request: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         "filename": filename,
         "title": title or filename,
         "links": {
-            "ios": build_vlc_url(stream_url, filename),
+            "ios": vlc_link,
             "android": build_android_intent_url(stream_url, title or filename, mime),
             "desktop": build_mpv_handler_url(stream_url, title or filename),
         },
