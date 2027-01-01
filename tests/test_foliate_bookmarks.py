@@ -122,7 +122,7 @@ def test_bad_hash_rejected():
 
 def test_plugin_routes(hydrus):
     plugin = foliate.FoliatePlugin()
-    assert foliate.FoliatePlugin.PLUGIN_VERSION == "0.4.0"
+    assert foliate.FoliatePlugin.PLUGIN_VERSION == "0.4.1"
     status, payload = plugin.handle_http_route("POST", "/bookmarks", body={"hash": HASH, "data": {"bookmarks": [_bm("a", "2026-12-31T10:00:00Z")]}})
     assert status == 200 and payload["saved"] is True
     status, payload = plugin.handle_http_route("GET", "/bookmarks", query={"hash": [HASH], "instance": ["rpi"]})

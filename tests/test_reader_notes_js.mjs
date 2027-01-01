@@ -21,3 +21,8 @@ test('note helpers summarize JSON and split links', () => {
   const parts = splitNoteLinks('see https://example.com/a and more')
   assert.equal(parts[1].href, 'https://example.com/a')
 })
+
+test('bookmark summary counts screen clips separately from notes', () => {
+  const body = JSON.stringify({ version: 2, bookmarks: [], annotations: [{ type: 'note' }, { type: 'highlight' }, { type: 'clip' }, { type: 'clip' }] })
+  assert.equal(describeNoteJson(body).summary, '0 bookmarks, 1 note, 1 highlight, 2 clips')
+})
