@@ -67,7 +67,7 @@ def test_parse_relationships_groups_and_king():
 
 def test_lone_self_duplicate_is_not_a_relation():
     parsed = extras.parse_relationships({"file_relationships": {A: {"is_king": True, "king": A, "8": [A]}}}, A)
-    assert parsed["groups"] == [] and parsed["is_king"] is True
+    assert parsed["groups"] == [] and parsed["is_king"] is False
 
 
 def test_build_details_extras_batches_and_caches():
@@ -97,4 +97,4 @@ def test_bad_hash():
 def test_version_bumped():
     plugin = importlib.import_module("hydrusnetwork")
     versions = [getattr(obj, "PLUGIN_VERSION", None) for obj in vars(plugin).values() if isinstance(obj, type)]
-    assert "1.0.9" in versions
+    assert "1.0.10" in versions
