@@ -146,7 +146,7 @@ def test_clip_rejects_non_png(monkeypatch):
 
 
 def test_plugin_version_and_routes():
-    assert foliate.FoliatePlugin.PLUGIN_VERSION == "0.4.1"
+    assert foliate.FoliatePlugin.PLUGIN_VERSION == "0.4.2"
     routes = foliate.FoliatePlugin.HTTP_ROUTES if hasattr(foliate.FoliatePlugin, "HTTP_ROUTES") else None
     if routes is not None:
         assert "POST /annotations/export" in routes
@@ -163,4 +163,4 @@ def test_reader_assets_include_notes_and_clips():
     assert "image/png" in clip and "image/jpeg" not in clip
     assert "__clipDebug" not in clip
     clips_ui = (web / "foliate" / "reader-clips.js").read_text(encoding="utf-8")
-    assert "?details=" in clips_ui
+    assert "openClipDetails(window, clip.hash, this.identity)" in clips_ui
