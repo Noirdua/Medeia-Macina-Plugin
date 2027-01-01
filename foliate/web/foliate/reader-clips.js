@@ -2,7 +2,8 @@
 // download when the book is not in Hydrus), and a Clips list in the Notes panel.
 
 import { addAnnotation, annotationsOf } from './bookmarks.js'
-import { captureClip } from './screen-clip.js'
+import { captureClip, clipPageBounds } from './screen-clip.js'
+import { bindClipRegion } from './clip-region.js'
 import { openClipDetails, rememberGuiUrl } from './gui-link.js'
 
 const $ = sel => document.querySelector(sel)
@@ -30,7 +31,6 @@ export class ReaderClips {
         this.store = bookmarks.store
         this.identity = this.store.identity
         this.remoteClips = null
-        this.region = null
         this.urls = new Map()
     }
 
@@ -73,15 +73,12 @@ export class ReaderClips {
 
         const overlay = el('div')
         overlay.id = 'clip-region-overlay'
-        overlay.innerHTML = '<div id="clip-region-box"></div><div id="clip-region-bar"><span>Drag to select a region</span><button id="clip-region-cancel">Cancel</button><button id="clip-region-save">Clip region</button></div>'
+        overlay.tabIndex = -1
+        overlay.setAttribute('role', 'dialog')
+        overlay.setAttribute('aria-label', 'Select a clip region')
+        overlay.innerHTML = '<div id="clip-region-box"></div><div id="clip-region-bar"><span>Drag to select a region</span><div class="clip-region-actions"><button type="button" id="clip-region-cancel">Cancel</button><button type="button" id="clip-region-save">Capture</button></div></div>'
         document.body.append(overlay)
         this.bindRegion(overlay)
-        $('#clip-region-cancel').addEventListener('click', () => this.endRegion())
-        $('#clip-region-save').addEventListener('click', () => {
-            const region = this.region
-            this.endRegion()
-            if (region && region.width > 4 && region.height > 4) void this.clip(region)
-        })
 
         const viewer = el('div')
         viewer.id = 'clip-viewer'
@@ -118,36 +115,21 @@ export class ReaderClips {
     // ---- region selection ------------------------------------------------
 
     bindRegion(overlay) {
-        let start = null
-        const box = () => $('#clip-region-box')
-        const point = event => ({ x: event.clientX, y: event.clientY })
-        overlay.addEventListener('pointerdown', event => {
-            if (event.target.closest('#clip-region-bar')) return
-            start = point(event)
-            overlay.setPointerCapture?.(event.pointerId)
-            this.region = null
-            box().style.display = 'none'
+        this.regionEditor = bindClipRegion({
+            overlay,
+            getBounds: () => clipPageBounds(this.view),
+            onCapture: region => { void this.clip(region) },
         })
-        overlay.addEventListener('pointermove', event => {
-            if (!start) return
-            const p = point(event)
-            const left = Math.min(start.x, p.x), top = Math.min(start.y, p.y)
-            const width = Math.abs(p.x - start.x), height = Math.abs(p.y - start.y)
-            this.region = { left, top, right: left + width, bottom: top + height, width, height }
-            Object.assign(box().style, { display: 'block', left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px' })
-        })
-        const end = () => { start = null }
-        overlay.addEventListener('pointerup', end)
-        overlay.addEventListener('pointercancel', end)
     }
+
+    get region() { return this.regionEditor?.region || null }
 
     startRegion() {
-        this.region = null
-        $('#clip-region-box').style.display = 'none'
-        $('#clip-region-overlay').classList.add('show')
+        const docs = (this.view?.renderer?.getContents?.() || []).map(c => c.doc)
+        this.regionEditor?.start(docs)
     }
 
-    endRegion() { $('#clip-region-overlay')?.classList.remove('show') }
+    endRegion() { this.regionEditor?.end() }
 
     // ---- capture and upload ----------------------------------------------
 

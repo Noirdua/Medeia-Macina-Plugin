@@ -795,46 +795,109 @@ body.pdf-mode .pdf-controls {
     inset: 0;
     z-index: 8;
     display: none;
-    background: rgba(0, 0, 0, .18);
+    overflow: hidden;
+    background: rgba(0, 0, 0, .42);
     touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    overscroll-behavior: none;
     cursor: crosshair;
+    outline: none;
 }
 #clip-region-overlay.show { display: block; }
+#clip-region-overlay.has-region { background: transparent; }
 #clip-region-box {
     position: absolute;
+    left: 0;
+    top: 0;
     display: none;
-    border: 2px solid #1e88e5;
-    background: rgba(30, 136, 229, .12);
+    border: 2px solid #42a5f5;
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, .48);
+    background: transparent;
     box-sizing: border-box;
+    cursor: move;
+    touch-action: none;
+}
+.clip-region-handle {
+    position: absolute;
+    left: -2px;
+    top: -2px;
+    width: 44px;
+    height: 44px;
+    display: none;
+    touch-action: none;
+    z-index: 1;
+}
+#clip-region-overlay.editing .clip-region-handle { display: block; }
+.clip-region-handle-mark {
+    position: absolute;
+    left: 13px;
+    top: 13px;
+    width: 18px;
+    height: 18px;
+    box-sizing: border-box;
+    border: 2px solid #1565c0;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, .45);
     pointer-events: none;
+}
+[data-handle="n"] > .clip-region-handle-mark,
+[data-handle="s"] > .clip-region-handle-mark {
+    left: 8px; top: 17px; width: 28px; height: 10px; border-radius: 5px;
+}
+[data-handle="e"] > .clip-region-handle-mark,
+[data-handle="w"] > .clip-region-handle-mark {
+    left: 17px; top: 8px; width: 10px; height: 28px; border-radius: 5px;
 }
 #clip-region-bar {
     position: absolute;
+    z-index: 2;
     left: 50%;
-    bottom: 64px;
+    bottom: max(var(--clip-bar-bottom, 64px), env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%);
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    justify-content: center;
+    gap: 6px 8px;
     padding: 8px 10px;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: calc(100vw - 16px);
     border-radius: 10px;
     background: Canvas;
     color: CanvasText;
     box-shadow: 0 0 0 1px rgba(0, 0, 0, .2), 0 2px 12px rgba(0, 0, 0, .2);
-    white-space: nowrap;
-    max-width: calc(100vw - 16px);
     font-size: 14px;
     cursor: default;
+    touch-action: none;
 }
+#clip-region-bar.at-top {
+    top: max(var(--clip-bar-top, 8px), env(safe-area-inset-top, 0px));
+    bottom: auto;
+}
+#clip-region-bar > span { min-width: 0; overflow-wrap: anywhere; text-align: center; }
+.clip-region-actions { display: flex; gap: 8px; justify-content: center; }
 #clip-region-bar button {
     font: inherit;
     color: inherit;
     background: none;
     border: 1px solid rgba(128, 128, 128, .5);
     border-radius: 6px;
-    padding: 6px 10px;
+    padding: 6px 12px;
+    min-height: 44px;
+    min-width: 64px;
     cursor: pointer;
+    touch-action: none;
 }
+#clip-region-bar #clip-region-save {
+    background: #1565c0;
+    border-color: #1565c0;
+    color: #fff;
+}
+#clip-region-bar #clip-region-save:disabled { opacity: .5; cursor: default; }
 #clip-toast {
     position: fixed;
     z-index: 9;

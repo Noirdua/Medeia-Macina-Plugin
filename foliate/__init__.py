@@ -14,7 +14,7 @@ from PluginCore.base import Plugin
 class FoliatePlugin(Plugin):
     PLUGIN_NAME = "foliate"
     PLUGIN_ALIASES = ("foliate-js", "ebook")
-    PLUGIN_VERSION = "0.4.2"
+    PLUGIN_VERSION = "0.4.3"
     PLUGIN_DESCRIPTION = "Open EPUB, MOBI/AZW3, FB2, CBZ, PDF, and DjVu books in the built-in foliate-js ebook reader."
     PLUGIN_AUTHOR = "Medeia"
     SUPPORTED_CMDLETS = frozenset()
