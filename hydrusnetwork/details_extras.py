@@ -77,9 +77,8 @@ def parse_relationships(payload: Any, file_hash: str) -> Dict[str, Any]:
         # Some responses key by the only hash present.
         values = [v for v in rels.values() if isinstance(v, dict)]
         entry = values[0] if len(values) == 1 else {}
-    king = str(entry.get("king") or "").strip().lower()
-    result["king"] = king if _is_hash(king) else ""
-    result["is_king"] = bool(entry.get("is_king")) or (bool(result["king"]) and result["king"] == file_hash)
+    raw_king = entry.get("king")
+    king = raw_king.strip().lower() if isinstance(raw_king, str) else ""
     for key, kind, label in RELATION_KINDS:
         raw = entry.get(key)
         hashes: List[str] = []
@@ -95,7 +94,94 @@ def parse_relationships(payload: Any, file_hash: str) -> Dict[str, Any]:
         if file_hash not in hashes:
             hashes.insert(0, file_hash)
         result["groups"].append({"kind": kind, "label": label, "hashes": hashes[:MAX_RELATED], "count": len(others)})
+
+    # Hydrus reports the king of the file's duplicate group. Alternate files have
+    # no common king, and a file without duplicates is only king of itself.
+    duplicates = next((g for g in result["groups"] if g["kind"] == "duplicates"), None)
+    if duplicates and _is_hash(king) and king in duplicates["hashes"]:
+        result["king"] = king
+        result["is_king"] = king == file_hash
     return result
+
+
+def _active_tags(meta: Dict[str, Any]) -> List[str]:
+    out: List[str] = []
+    seen = set()
+    services = meta.get("tags")
+    if not isinstance(services, dict):
+        return out
+    for service in services.values():
+        if not isinstance(service, dict):
+            continue
+        for key in ("display_tags", "storage_tags"):
+            groups = service.get(key)
+            if not isinstance(groups, dict):
+                continue
+            for status, values in groups.items():
+                # Hydrus status 1 means a deleted tag.
+                if str(status) == "1" or not isinstance(values, list):
+                    continue
+                for value in values:
+                    tag = str(value).strip().lower()
+                    if tag and tag not in seen:
+                        seen.add(tag)
+                        out.append(tag)
+    return out
+
+
+def _clip_info(meta: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    if not isinstance(meta, dict):
+        return None
+    tags = _active_tags(meta)
+    notes = meta.get("notes")
+    note: Dict[str, Any] = {}
+    if isinstance(notes, dict):
+        raw = notes.get("screen clip")
+        if isinstance(raw, dict):
+            note = raw
+        elif isinstance(raw, str) and raw.strip():
+            try:
+                loaded = json.loads(raw)
+                if isinstance(loaded, dict):
+                    note = loaded
+            except ValueError:
+                pass
+
+    sources = [tag.split(":", 1)[1].strip() for tag in tags if tag.startswith("clip-of:")]
+    sources = [source for source in sources if _is_hash(source)]
+    note_source = note.get("source")
+    note_source = note_source.strip().lower() if isinstance(note_source, str) else ""
+    if not _is_hash(note_source):
+        note_source = ""
+    if not sources and not note_source:
+        return None
+
+    result: Dict[str, str] = {}
+    for source in [*sources, *([note_source] if note_source else [])]:
+        page = ""
+        if source == note_source and note.get("page") not in (None, ""):
+            page = str(note.get("page")).strip()
+        if not page:
+            page = next((tag.split(":", 1)[1].strip() for tag in tags if tag.startswith("clip-page:")), "")
+        location = next((tag.split(":", 1)[1].strip() for tag in tags if tag.startswith("clip-location:")), "")
+        label = "Clip"
+        if page:
+            label += " · p." + page[:30]
+        elif location:
+            label += " · " + location[:30]
+        result[source] = label
+    return result
+
+
+def _clip_label(item_hash: str, item_clips: Optional[Dict[str, str]], file_hash: str,
+                current_clips: Optional[Dict[str, str]]) -> Tuple[str, str]:
+    if item_hash == file_hash:
+        return "", ""
+    if item_clips and file_hash in item_clips:
+        return "clip", item_clips[file_hash]
+    if current_clips and item_hash in current_clips:
+        return "source", "Source"
+    return "", ""
 
 
 def _fetch_meta(client: Any, hashes: List[str], include_notes: bool) -> Dict[str, Dict[str, Any]]:
@@ -135,9 +221,11 @@ def build_details_extras(backend: Any, file_hash: str, instance: str = "") -> Di
         raise RuntimeError("Hydrus client unavailable.")
 
     notes: List[Dict[str, Any]] = []
+    current_meta: Dict[str, Any] = {}
     notes_error = ""
     try:
         meta = _fetch_meta(client, [file_hash], include_notes=True).get(file_hash) or {}
+        current_meta = meta
         notes = _notes_from_meta(meta)
     except Exception as exc:
         notes_error = str(exc)
@@ -156,22 +244,30 @@ def build_details_extras(backend: Any, file_hash: str, instance: str = "") -> Di
         info: Dict[str, Dict[str, Any]] = {}
         if related:
             try:
-                info = _fetch_meta(client, related[:MAX_RELATED], include_notes=False)
+                # Include notes in the same batch to recognize screen clips.
+                info = _fetch_meta(client, related[:MAX_RELATED], include_notes=True)
             except Exception:
                 info = {}
+        current_clips = _clip_info(current_meta)
+        clip_infos = {h: _clip_info(m) for h, m in info.items()}
         groups = []
         for group in parsed["groups"]:
             items = []
             for h in group["hashes"]:
                 meta = info.get(h) or {}
-                items.append({
+                clip_role, clip_label = _clip_label(h, clip_infos.get(h), file_hash, current_clips)
+                item = {
                     "hash": h,
                     "title": _title_from_meta(meta),
                     "ext": str(meta.get("ext") or ""),
                     "mime": str(meta.get("mime") or ""),
-                    "is_king": bool(parsed["king"]) and h == parsed["king"],
+                    "is_king": group["kind"] == "duplicates" and bool(parsed["king"]) and h == parsed["king"],
                     "is_self": h == file_hash,
-                })
+                }
+                if clip_role:
+                    item["clip_role"] = clip_role
+                    item["clip_label"] = clip_label
+                items.append(item)
             # King first, then the current file, then the rest.
             items.sort(key=lambda item: (not item["is_king"], not item["is_self"]))
             groups.append({"kind": group["kind"], "label": group["label"], "count": group["count"], "items": items})
