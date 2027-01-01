@@ -1,0 +1,298 @@
+"""Reader bookmarks stored in the Hydrus note "bookmarks".
+
+The Medeia ebook reader keeps bookmarks and the last-read position for a Hydrus
+book in a note named "bookmarks". The note is readable JSON:
+
+    {
+      "version": 1,
+      "bookmarks": [
+        {"id": "b1", "location": "epubcfi(/6/4!/4/2/2)", "label": "Chapter 2 - ...",
+         "page": 12, "fraction": 0.31, "created": "2026-12-31T20:00:00Z",
+         "updated": "2026-12-31T20:00:00Z"}
+      ],
+      "deleted": {"b0": "2026-12-31T21:00:00Z"},
+      "position": {"location": "epubcfi(...)", "label": "Page 12", "fraction": 0.3,
+                   "updated": "2026-12-31T21:05:00Z"}
+    }
+
+"deleted" holds tombstones so a bookmark deleted on one device is not brought
+back by another device that still has it. When saving, the incoming state is
+merged with whatever is in the note: per bookmark id (and per tombstone) the
+newest "updated" time wins, and the newest "position" wins. Other notes on the
+file are never touched.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+NOTE_NAME = "bookmarks"
+FORMAT_VERSION = 1
+MAX_BOOKMARKS = 2000
+MAX_LOCATION = 4000
+MAX_LABEL = 300
+_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class BookmarksError(Exception):
+    def __init__(self, message: str, *, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def empty_state() -> Dict[str, Any]:
+    return {"version": FORMAT_VERSION, "bookmarks": [], "deleted": {}, "position": None}
+
+
+def _text(value: Any, limit: int) -> str:
+    return str(value if value is not None else "").strip()[:limit]
+
+
+def _time(value: Any) -> str:
+    text = _text(value, 40)
+    return text
+
+
+def _time_key(value: Any) -> float:
+    text = _time(value)
+    if not text:
+        return 0.0
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def _fraction(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:
+        return None
+    return max(0.0, min(1.0, number))
+
+
+def normalize_bookmark(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    ident = _text(raw.get("id"), 80)
+    location = _text(raw.get("location"), MAX_LOCATION)
+    if not ident or not location:
+        return None
+    item: Dict[str, Any] = {
+        "id": ident,
+        "location": location,
+        "label": _text(raw.get("label"), MAX_LABEL),
+        "created": _time(raw.get("created")),
+        "updated": _time(raw.get("updated")) or _time(raw.get("created")),
+    }
+    page = raw.get("page")
+    if isinstance(page, (int, float)) and not isinstance(page, bool):
+        item["page"] = int(page)
+    elif isinstance(page, str) and page.strip():
+        item["page"] = page.strip()[:40]
+    fraction = _fraction(raw.get("fraction"))
+    if fraction is not None:
+        item["fraction"] = round(fraction, 6)
+    kind = _text(raw.get("kind"), 20)
+    if kind:
+        item["kind"] = kind
+    return item
+
+
+def normalize_position(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    location = _text(raw.get("location"), MAX_LOCATION)
+    if not location:
+        return None
+    item: Dict[str, Any] = {
+        "location": location,
+        "label": _text(raw.get("label"), MAX_LABEL),
+        "updated": _time(raw.get("updated")),
+    }
+    fraction = _fraction(raw.get("fraction"))
+    if fraction is not None:
+        item["fraction"] = round(fraction, 6)
+    return item
+
+
+def normalize_state(raw: Any) -> Dict[str, Any]:
+    state = empty_state()
+    if not isinstance(raw, dict):
+        return state
+    seen = set()
+    for entry in raw.get("bookmarks") or []:
+        item = normalize_bookmark(entry)
+        if item is None or item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        state["bookmarks"].append(item)
+        if len(state["bookmarks"]) >= MAX_BOOKMARKS:
+            break
+    deleted = raw.get("deleted")
+    if isinstance(deleted, dict):
+        for key, value in deleted.items():
+            ident = _text(key, 80)
+            if ident:
+                state["deleted"][ident] = _time(value)
+    state["position"] = normalize_position(raw.get("position"))
+    return state
+
+
+def parse_note(text: str) -> Optional[Dict[str, Any]]:
+    """Parse a bookmarks note. Returns None when the note is not our JSON."""
+    body = str(text or "").strip()
+    if not body:
+        return empty_state()
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("bookmarks", []), list):
+        return None
+    return normalize_state(data)
+
+
+def merge_states(stored: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge two states: newest update wins per bookmark id and tombstone."""
+    stored = normalize_state(stored)
+    incoming = normalize_state(incoming)
+    deleted: Dict[str, str] = dict(stored["deleted"])
+    for ident, when in incoming["deleted"].items():
+        if ident not in deleted or _time_key(when) >= _time_key(deleted[ident]):
+            deleted[ident] = when
+    items: Dict[str, Dict[str, Any]] = {}
+    for entry in stored["bookmarks"] + incoming["bookmarks"]:
+        current = items.get(entry["id"])
+        if current is None or _time_key(entry["updated"]) >= _time_key(current["updated"]):
+            items[entry["id"]] = entry
+    kept = []
+    for ident, entry in items.items():
+        gone = deleted.get(ident)
+        if gone is not None and _time_key(gone) >= _time_key(entry["updated"]):
+            continue
+        kept.append(entry)
+    kept.sort(key=lambda item: (_time_key(item.get("created")), item["id"]))
+    # Drop tombstones that a newer re-add has superseded, keep the rest bounded.
+    deleted = {
+        ident: when
+        for ident, when in deleted.items()
+        if ident not in items or _time_key(when) >= _time_key(items[ident]["updated"])
+    }
+    position = stored["position"]
+    other = incoming["position"]
+    if other is not None and (position is None or _time_key(other["updated"]) >= _time_key(position["updated"])):
+        position = other
+    return {
+        "version": FORMAT_VERSION,
+        "bookmarks": kept[:MAX_BOOKMARKS],
+        "deleted": deleted,
+        "position": position,
+    }
+
+
+def format_note(state: Dict[str, Any]) -> str:
+    return json.dumps(state, ensure_ascii=False, indent=2) + "\n"
+
+
+def _hydrus_backend(instance: str):
+    from PluginCore.registry import get_plugin
+    from SYS.config import load_config
+
+    try:
+        hydrus = get_plugin("hydrusnetwork", load_config())
+    except Exception:
+        hydrus = None
+    if hydrus is None:
+        return None
+    try:
+        _, backend = hydrus.resolve_backend(instance or None)
+    except Exception:
+        return None
+    return backend
+
+
+def _clean_hash(file_hash: str) -> str:
+    value = str(file_hash or "").strip().lower()
+    if not _HASH_RE.match(value):
+        raise BookmarksError("Bookmarks in Hydrus only work for Hydrus files (a 64-character hash is required).")
+    return value
+
+
+def _unavailable(reason: str) -> Dict[str, Any]:
+    return {
+        "ok": True,
+        "available": False,
+        "note": NOTE_NAME,
+        "data": empty_state(),
+        "message": reason,
+    }
+
+
+def load_bookmarks(*, file_hash: str, instance: str = "") -> Dict[str, Any]:
+    file_hash = _clean_hash(file_hash)
+    backend = _hydrus_backend(instance)
+    if backend is None or not hasattr(backend, "get_note"):
+        return _unavailable("Hydrus is not available; bookmarks are kept on this device only.")
+    try:
+        notes = backend.get_note(file_hash) or {}
+    except Exception as exc:
+        return _unavailable(f"Could not read Hydrus notes: {exc}")
+    text = str(notes.get(NOTE_NAME) or "") if isinstance(notes, dict) else ""
+    state = parse_note(text)
+    if state is None:
+        return {
+            "ok": True,
+            "available": False,
+            "note": NOTE_NAME,
+            "data": empty_state(),
+            "message": 'This file already has a "bookmarks" note that was not written by the reader, so it is left unchanged.',
+        }
+    return {"ok": True, "available": True, "note": NOTE_NAME, "exists": bool(text.strip()), "data": state}
+
+
+def save_bookmarks(*, file_hash: str, instance: str = "", data: Any = None) -> Dict[str, Any]:
+    file_hash = _clean_hash(file_hash)
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError as exc:
+            raise BookmarksError("Bookmarks data must be a JSON object.") from exc
+    if not isinstance(data, dict):
+        raise BookmarksError("Bookmarks data must be a JSON object.")
+    backend = _hydrus_backend(instance)
+    if backend is None or not hasattr(backend, "get_note") or not hasattr(backend, "set_note"):
+        return _unavailable("Hydrus is not available; bookmarks are kept on this device only.")
+    try:
+        notes = backend.get_note(file_hash) or {}
+    except Exception as exc:
+        return _unavailable(f"Could not read Hydrus notes: {exc}")
+    text = str(notes.get(NOTE_NAME) or "") if isinstance(notes, dict) else ""
+    stored = parse_note(text)
+    if stored is None:
+        return {
+            "ok": True,
+            "available": False,
+            "saved": False,
+            "note": NOTE_NAME,
+            "data": normalize_state(data),
+            "message": 'This file already has a "bookmarks" note that was not written by the reader, so it is left unchanged.',
+        }
+    merged = merge_states(stored, normalize_state(data))
+    body = format_note(merged)
+    if body.strip() != text.strip():
+        try:
+            ok = backend.set_note(file_hash, NOTE_NAME, body)
+        except Exception as exc:
+            raise BookmarksError(f"Could not save the Hydrus note: {exc}", status=502) from exc
+        if not ok:
+            raise BookmarksError('Hydrus did not accept the "bookmarks" note.', status=502)
+    return {"ok": True, "available": True, "saved": True, "note": NOTE_NAME, "data": merged}

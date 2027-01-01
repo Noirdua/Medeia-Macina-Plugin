@@ -414,6 +414,173 @@ body.pdf-mode .pdf-controls {
     fill: Canvas;
     filter: drop-shadow(0 1px 0 rgba(0, 0, 0, .2));
 }
+#bookmark-controls {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+}
+.font-controls, .pdf-controls {
+    margin-left: 4px;
+}
+#bookmark-toggle[aria-pressed="true"] {
+    color: #d4a017;
+}
+#bookmark-toggle[aria-pressed="true"] svg {
+    fill: currentcolor;
+}
+#bookmarks-panel {
+    position: fixed;
+    z-index: 5;
+    top: 52px;
+    right: 8px;
+    box-sizing: border-box;
+    width: min(380px, calc(100vw - 16px));
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 120px);
+    max-height: calc(100dvh - 120px);
+    display: none;
+    flex-direction: column;
+    background: Canvas;
+    color: CanvasText;
+    border-radius: 10px;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .2), 0 0 16px rgba(0, 0, 0, .15);
+    overflow: hidden;
+    font-size: 15px;
+}
+#bookmarks-panel.show {
+    display: flex;
+}
+#bookmarks-panel header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px 6px;
+}
+#bookmarks-panel header h2 {
+    font-size: 1.05em;
+    margin: 0;
+    flex: 1;
+}
+#bookmarks-panel button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    border-radius: 6px;
+    padding: 6px 8px;
+    cursor: pointer;
+    text-decoration: none;
+}
+#bookmarks-panel button:hover {
+    background: var(--active-bg);
+}
+#bookmarks-add {
+    margin: 4px 12px 8px;
+    border: 1px solid rgba(128, 128, 128, .5) !important;
+    text-align: center;
+}
+#bookmarks-status {
+    padding: 0 12px 6px;
+    font-size: 12px;
+    color: GrayText;
+    overflow-wrap: anywhere;
+}
+#bookmarks-list {
+    list-style: none;
+    margin: 0;
+    padding: 0 6px 8px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+}
+#bookmarks-list li {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    border-top: 1px solid rgba(128, 128, 128, .25);
+}
+#bookmarks-list .bookmark-jump {
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+    padding: 10px 8px;
+}
+#bookmarks-list .bookmark-label {
+    display: block;
+    overflow-wrap: anywhere;
+}
+#bookmarks-list .bookmark-meta {
+    display: block;
+    font-size: 12px;
+    color: GrayText;
+    margin-top: 2px;
+}
+#bookmarks-list .bookmark-action {
+    flex: none;
+    min-width: 40px;
+    color: GrayText;
+}
+#bookmarks-empty {
+    padding: 12px;
+    color: GrayText;
+}
+#resume-toast {
+    position: fixed;
+    z-index: 6;
+    left: 50%;
+    bottom: 64px;
+    transform: translateX(-50%);
+    box-sizing: border-box;
+    width: max-content;
+    max-width: calc(100vw - 24px);
+    display: none;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: Canvas;
+    color: CanvasText;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .2), 0 0 16px rgba(0, 0, 0, .15);
+    font-size: 14px;
+}
+#resume-toast.show {
+    display: flex;
+}
+#resume-toast-text {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+@media (max-width: 480px) {
+    #resume-toast {
+        width: calc(100vw - 24px);
+        gap: 6px;
+        padding: 8px 10px;
+    }
+    #resume-toast-text {
+        white-space: nowrap;
+    }
+}
+#resume-toast button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 1px solid rgba(128, 128, 128, .5);
+    border-radius: 6px;
+    padding: 4px 8px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+@media (max-width: 480px) {
+    #header-bar .font-controls, #header-bar .pdf-controls {
+        margin-right: 2px;
+        gap: 0;
+    }
+    #bookmarks-panel {
+        top: 50px;
+        right: 6px;
+        width: calc(100vw - 12px);
+    }
+}
 </style>
 <input type="file" id="file-input" hidden>
 <div id="drop-target" class="filter">
@@ -452,6 +619,21 @@ body.pdf-mode .pdf-controls {
         <div id="search-results"></div>
     </div>
 </div>
+<div id="bookmarks-panel" role="dialog" aria-label="Bookmarks">
+    <header>
+        <h2>Bookmarks</h2>
+        <button id="bookmarks-close" aria-label="Close bookmarks">&#x2715;</button>
+    </header>
+    <button id="bookmarks-add">+ Bookmark this page</button>
+    <div id="bookmarks-status" aria-live="polite"></div>
+    <div id="bookmarks-empty">No bookmarks yet.</div>
+    <ul id="bookmarks-list"></ul>
+</div>
+<div id="resume-toast" role="status">
+    <span id="resume-toast-text">Resumed where you left off.</span>
+    <button id="resume-toast-start">Start over</button>
+    <button id="resume-toast-close" aria-label="Dismiss">&#x2715;</button>
+</div>
 <div id="header-bar" class="toolbar">
     <button id="side-bar-button" aria-label="Show sidebar">
         <svg class="icon" width="24" height="24" aria-hidden="true">
@@ -463,6 +645,19 @@ body.pdf-mode .pdf-controls {
             <svg class="icon" width="24" height="24" aria-hidden="true">
                 <path d="M5 12.7a7 7 0 0 1 0-1.4l-1.8-2 2-3.5 2.7.5a7 7 0 0 1 1.2-.7L10 3h4l.9 2.6 1.2.7 2.7-.5 2 3.4-1.8 2a7 7 0 0 1 0 1.5l1.8 2-2 3.5-2.7-.5a7 7 0 0 1-1.2.7L14 21h-4l-.9-2.6a7 7 0 0 1-1.2-.7l-2.7.5-2-3.4 1.8-2Z"/>
                 <circle cx="12" cy="12" r="3"/>
+            </svg>
+        </button>
+    </div>
+    <div id="bookmark-controls" aria-label="Bookmark controls">
+        <button id="bookmark-toggle" aria-label="Bookmark this page" title="Bookmark this page" aria-pressed="false">
+            <svg class="icon" width="24" height="24" aria-hidden="true">
+                <path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1Z"/>
+            </svg>
+        </button>
+        <button id="bookmarks-button" aria-label="Show bookmarks" title="Bookmarks" aria-haspopup="true" aria-expanded="false">
+            <svg class="icon" width="24" height="24" aria-hidden="true">
+                <path d="M4 6h10M4 12h10M4 18h10"/>
+                <path d="M17 4h3v8l-1.5-1.2L17 12Z"/>
             </svg>
         </button>
     </div>
