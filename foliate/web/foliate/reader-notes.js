@@ -53,10 +53,12 @@ export function describeNoteJson(content) {
     else if (Array.isArray(parsed.bookmarks)) {
         const n = parsed.bookmarks.length
         const h = Array.isArray(parsed.annotations) ? parsed.annotations.filter(a => a && a.type === 'highlight').length : 0
-        const m = Array.isArray(parsed.annotations) ? parsed.annotations.length - h : 0
+        const c = Array.isArray(parsed.annotations) ? parsed.annotations.filter(a => a && a.type === 'clip').length : 0
+        const m = Array.isArray(parsed.annotations) ? parsed.annotations.filter(a => a && a.type !== 'highlight' && a.type !== 'clip').length : 0
         summary = n + (n === 1 ? ' bookmark' : ' bookmarks')
         if (m) summary += ', ' + m + (m === 1 ? ' note' : ' notes')
         if (h) summary += ', ' + h + (h === 1 ? ' highlight' : ' highlights')
+        if (c) summary += ', ' + c + (c === 1 ? ' clip' : ' clips')
     } else {
         const keys = Object.keys(parsed)
         summary = keys.length + (keys.length === 1 ? ' field' : ' fields')

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import re
 import tempfile
 from datetime import datetime, timezone
@@ -28,6 +29,7 @@ CLIP_NOTE_NAME = "screen clip"
 CLIP_TAG_PREFIX = "clip-of:"
 ALTERNATE_RELATIONSHIP = 3
 MAX_PNG_BYTES = 40 * 1024 * 1024
+logger = logging.getLogger(__name__)
 _HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -228,18 +230,102 @@ def list_clips(*, file_hash: str, instance: str = "", records: Any = None) -> Di
     return {"ok": True, "available": available, "clips": clips, "message": message}
 
 
-def clip_image(*, clip_hash: str, instance: str = "") -> Dict[str, Any]:
-    """Return the clip file bytes from Hydrus."""
-    clip_hash = _hash(clip_hash, "clip hash")
-    backend = _backend(instance)
-    if backend is None or not hasattr(backend, "get_file"):
-        raise ClipsError("Hydrus is not available.", status=404)
+def _image_mime(data: bytes, allow_thumbnail: bool = False) -> str:
+    if data.startswith(PNG_MAGIC):
+        return "image/png"
+    if allow_thumbnail:
+        if data[:3] == bytes([0xFF, 0xD8, 0xFF]):
+            return "image/jpeg"
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return "image/webp"
+    raise ClipsError("Hydrus returned data that is not a clip image.", status=502)
+
+
+def _fetch_hydrus(client: Any, clip_hash: str, thumbnail: bool) -> bytes:
+    import httpx
+
+    url = client.thumbnail_url(clip_hash) if thumbnail else client.file_url(clip_hash)
+
+    def headers(use_session: bool = True) -> Dict[str, str]:
+        if use_session and getattr(client, "_session_key", None):
+            return {"Hydrus-Client-API-Session-Key": client._session_key}
+        key = getattr(client, "access_key", "") or ""
+        return {"Hydrus-Client-API-Access-Key": key} if key else {}
+
     try:
-        path = backend.get_file(clip_hash)
+        response = httpx.get(url, headers=headers(), timeout=30.0)
+        # An expired Hydrus session can use the access key directly.
+        if response.status_code in (401, 419) and getattr(client, "_session_key", None) and getattr(client, "access_key", ""):
+            response.close()
+            response = httpx.get(url, headers=headers(False), timeout=30.0)
+    except httpx.HTTPError as exc:
+        raise ClipsError(f"Could not reach Hydrus to load the clip ({type(exc).__name__}).", status=502) from exc
+    try:
+        if response.status_code == 404:
+            raise ClipsError("Clip not found in Hydrus.", status=404)
+        if response.status_code in (401, 403, 419):
+            raise ClipsError(
+                f"Hydrus refused access to the clip (HTTP {response.status_code}). Check that the Hydrus access key can fetch files.",
+                status=502,
+            )
+        if response.status_code < 200 or response.status_code >= 300:
+            raise ClipsError(f"Hydrus could not return the clip (HTTP {response.status_code}).", status=502)
+        data = response.content
+    finally:
+        response.close()
+    if not isinstance(data, (bytes, bytearray)):
+        raise ClipsError("Hydrus returned an invalid clip response.", status=502)
+    if len(data) > MAX_PNG_BYTES:
+        raise ClipsError("Clip image is too large.", status=413)
+    return bytes(data)
+
+
+def clip_image(*, clip_hash: str, instance: str = "", thumbnail: bool = False) -> Dict[str, Any]:
+    """Return clip image bytes from Hydrus without changing the original image.
+
+    For a Hydrus on another machine, get_file returns a remote URL rather than a
+    local path. Fetch through the Hydrus client, as /details/thumbnail does.
+    """
+    clip_hash = _hash(clip_hash, "clip hash")
+    try:
+        backend = _backend(instance)
+        if backend is None:
+            raise ClipsError("Hydrus is not available for this instance.", status=404)
+        client = _client(backend)
+        if client is not None and hasattr(client, "file_url"):
+            use_thumb = thumbnail and hasattr(client, "thumbnail_url")
+            try:
+                data = _fetch_hydrus(client, clip_hash, use_thumb)
+                mime = _image_mime(data, allow_thumbnail=use_thumb)
+            except ClipsError as exc:
+                if not use_thumb or exc.status == 413:
+                    raise
+                # Show the original lossless image if Hydrus has no thumbnail yet.
+                logger.warning("Clip thumbnail unavailable, loading original: %s", exc)
+                data = _fetch_hydrus(client, clip_hash, False)
+                mime = _image_mime(data)
+        else:
+            # Backends without an HTTP client expose local files or bytes.
+            if not hasattr(backend, "get_file"):
+                raise ClipsError("Hydrus is not available.", status=404)
+            result = backend.get_file(clip_hash)
+            if result is None or (isinstance(result, (str, bytes, bytearray)) and not result):
+                raise ClipsError("Clip not found.", status=404)
+            if isinstance(result, (bytes, bytearray)):
+                data = bytes(result)
+            else:
+                text = str(result)
+                if text.lower().startswith(("http://", "https://")):
+                    raise ClipsError("This Hydrus backend cannot download remote clips.", status=502)
+                local = Path(result)
+                if not local.is_file():
+                    raise ClipsError("Clip not found.", status=404)
+                data = local.read_bytes()
+            mime = _image_mime(data)
+        return {"data": data, "mime": mime}
+    except ClipsError:
+        logger.warning("Could not load reader clip %s (instance %r)", clip_hash, instance, exc_info=True)
+        raise
     except Exception as exc:
-        raise ClipsError(f"Could not load the clip: {exc}", status=502) from exc
-    if not path:
-        raise ClipsError("Clip not found.", status=404)
-    data = Path(path).read_bytes() if not isinstance(path, (bytes, bytearray)) else bytes(path)
-    mime = "image/png" if data.startswith(PNG_MAGIC) else "application/octet-stream"
-    return {"data": data, "mime": mime}
+        logger.exception("Unexpected error loading reader clip %s (instance %r)", clip_hash, instance)
+        raise ClipsError(f"Could not load the clip ({type(exc).__name__}). See the API log.", status=502) from exc

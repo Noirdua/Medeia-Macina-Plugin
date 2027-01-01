@@ -913,6 +913,20 @@ body.pdf-mode .pdf-controls {
     padding: 8px;
 }
 #clip-viewer-img { max-width: 100%; height: auto; background: #fff; }
+
+@media (max-width: 480px) {
+    #resume-toast-text { white-space: normal; overflow-wrap: break-word; }
+    #resume-toast button { flex: none; }
+    #clip-viewer-bar { flex-wrap: nowrap; gap: 3px; padding: 6px; }
+    #clip-viewer-bar button { flex: none; white-space: nowrap; padding: 6px 5px; font-size: 12px; }
+    #clip-viewer-title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rn-chip { flex: 0 1 auto; min-width: 0; white-space: normal; }
+}
+@media (max-width: 340px) {
+    #clip-viewer-bar { flex-wrap: wrap; }
+    #clip-viewer-title { flex: 1 1 100%; }
+    #clip-viewer-jump, #clip-viewer-open { flex: 1 1 auto; }
+}
 </style>
 <input type="file" id="file-input" hidden>
 <div id="drop-target" class="filter">
