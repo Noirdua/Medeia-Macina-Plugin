@@ -108,7 +108,7 @@ def _fixture():
 
 
 def test_version_bumped():
-    assert HydrusNetworkPlugin.PLUGIN_VERSION == "1.0.8"
+    assert HydrusNetworkPlugin.PLUGIN_VERSION == "1.0.9"
 
 
 def test_dry_run_finds_deleted_titles_without_writing():
