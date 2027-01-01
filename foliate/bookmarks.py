@@ -31,6 +31,11 @@ from typing import Any, Dict, Optional
 
 NOTE_NAME = "bookmarks"
 FORMAT_VERSION = 1
+SCHEMA_VERSION = 2  # adds "annotations" (reading notes and highlights)
+MAX_ANNOTATIONS = 2000
+MAX_TEXT = 20000
+EXPORT_NOTE_NAME = "reading notes"
+ANNOTATION_TYPES = ("note", "highlight", "clip")
 MAX_BOOKMARKS = 2000
 MAX_LOCATION = 4000
 MAX_LABEL = 300
@@ -144,7 +149,60 @@ def normalize_state(raw: Any) -> Dict[str, Any]:
             if ident:
                 state["deleted"][ident] = _time(value)
     state["position"] = normalize_position(raw.get("position"))
+    annotations = raw.get("annotations")
+    if isinstance(annotations, list):
+        state["annotations"] = []
+        seen_ann = set()
+        for entry in annotations:
+            item = normalize_annotation(entry)
+            if item is None or item["id"] in seen_ann:
+                continue
+            seen_ann.add(item["id"])
+            state["annotations"].append(item)
+            if len(state["annotations"]) >= MAX_ANNOTATIONS:
+                break
+        state["version"] = SCHEMA_VERSION
     return state
+
+
+def normalize_annotation(raw: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw, dict):
+        return None
+    ident = _text(raw.get("id"), 80)
+    location = _text(raw.get("location"), MAX_LOCATION)
+    if not ident or not location:
+        return None
+    kind = _text(raw.get("type"), 20).lower()
+    if kind not in ANNOTATION_TYPES:
+        kind = "note"
+    item: Dict[str, Any] = {
+        "id": ident,
+        "type": kind,
+        "location": location,
+        "label": _text(raw.get("label"), MAX_LABEL),
+        "text": str(raw.get("text") if raw.get("text") is not None else "")[:MAX_TEXT],
+        "created": _time(raw.get("created")),
+        "updated": _time(raw.get("updated")) or _time(raw.get("created")),
+    }
+    quote = str(raw.get("quote") if raw.get("quote") is not None else "").strip()[:2000]
+    if quote:
+        item["quote"] = quote
+    color = _text(raw.get("color"), 20)
+    if color:
+        item["color"] = color
+    fraction = _fraction(raw.get("fraction"))
+    if fraction is not None:
+        item["fraction"] = round(fraction, 6)
+    book_kind = _text(raw.get("kind"), 20)
+    if book_kind:
+        item["kind"] = book_kind
+    clip = _text(raw.get("clip"), 64).lower()
+    if clip:
+        item["clip"] = clip
+    page = _text(raw.get("page"), 40)
+    if page:
+        item["page"] = page
+    return item
 
 
 def parse_note(text: str) -> Optional[Dict[str, Any]]:
@@ -161,8 +219,46 @@ def parse_note(text: str) -> Optional[Dict[str, Any]]:
     return normalize_state(data)
 
 
-def merge_states(stored: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[str, Any]:
-    """Merge two states: newest update wins per bookmark id and tombstone."""
+def _merge_annotations(stored, incoming, stored_has: bool, incoming_has: bool):
+    """Merge annotations. None means neither side has any (keep version 1 output)."""
+    if not stored_has and not incoming_has:
+        return None
+    if not incoming_has:
+        return list(stored.get("annotations") or [])
+    deleted = {}
+    for source in (stored, incoming):
+        for ident, when in (source.get("deleted") or {}).items():
+            if ident not in deleted or _time_key(when) >= _time_key(deleted[ident]):
+                deleted[ident] = when
+    items: Dict[str, Dict[str, Any]] = {}
+    for entry in list(stored.get("annotations") or []) + list(incoming.get("annotations") or []):
+        current = items.get(entry["id"])
+        if current is None or _time_key(entry["updated"]) >= _time_key(current["updated"]):
+            items[entry["id"]] = entry
+    kept = []
+    for ident, entry in items.items():
+        gone = deleted.get(ident)
+        if gone is not None and _time_key(gone) >= _time_key(entry["updated"]):
+            continue
+        kept.append(entry)
+    kept.sort(key=lambda item: (_time_key(item.get("created")), item["id"]))
+    return kept[:MAX_ANNOTATIONS]
+
+
+def merge_states(
+    stored: Dict[str, Any],
+    incoming: Dict[str, Any],
+    *,
+    stored_has_annotations: Optional[bool] = None,
+    incoming_has_annotations: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Merge two states: newest update wins per bookmark/annotation id and tombstone.
+
+    A client that does not know about annotations (older reader) sends no
+    "annotations" key; in that case the stored annotations are kept as they are.
+    """
+    stored_has = isinstance(stored, dict) and isinstance(stored.get("annotations"), list) if stored_has_annotations is None else stored_has_annotations
+    incoming_has = isinstance(incoming, dict) and isinstance(incoming.get("annotations"), list) if incoming_has_annotations is None else incoming_has_annotations
     stored = normalize_state(stored)
     incoming = normalize_state(incoming)
     deleted: Dict[str, str] = dict(stored["deleted"])
@@ -181,22 +277,33 @@ def merge_states(stored: Dict[str, Any], incoming: Dict[str, Any]) -> Dict[str, 
             continue
         kept.append(entry)
     kept.sort(key=lambda item: (_time_key(item.get("created")), item["id"]))
+    annotation_items = {}
+    for entry in list(stored.get("annotations") or []) + list(incoming.get("annotations") or []):
+        current = annotation_items.get(entry["id"])
+        if current is None or _time_key(entry["updated"]) >= _time_key(current["updated"]):
+            annotation_items[entry["id"]] = entry
     # Drop tombstones that a newer re-add has superseded, keep the rest bounded.
     deleted = {
         ident: when
         for ident, when in deleted.items()
-        if ident not in items or _time_key(when) >= _time_key(items[ident]["updated"])
+        if (ident not in items or _time_key(when) >= _time_key(items[ident]["updated"]))
+        and (ident not in annotation_items or _time_key(when) >= _time_key(annotation_items[ident]["updated"]))
     }
+    merged_annotations = _merge_annotations(stored, incoming, stored_has, incoming_has)
     position = stored["position"]
     other = incoming["position"]
     if other is not None and (position is None or _time_key(other["updated"]) >= _time_key(position["updated"])):
         position = other
-    return {
+    result = {
         "version": FORMAT_VERSION,
         "bookmarks": kept[:MAX_BOOKMARKS],
         "deleted": deleted,
         "position": position,
     }
+    if merged_annotations is not None:
+        result["version"] = SCHEMA_VERSION
+        result["annotations"] = merged_annotations
+    return result
 
 
 def format_note(state: Dict[str, Any]) -> str:
@@ -286,7 +393,7 @@ def save_bookmarks(*, file_hash: str, instance: str = "", data: Any = None) -> D
             "data": normalize_state(data),
             "message": 'This file already has a "bookmarks" note that was not written by the reader, so it is left unchanged.',
         }
-    merged = merge_states(stored, normalize_state(data))
+    merged = merge_states(stored, data, incoming_has_annotations=isinstance(data.get("annotations"), list))
     body = format_note(merged)
     if body.strip() != text.strip():
         try:
@@ -296,3 +403,69 @@ def save_bookmarks(*, file_hash: str, instance: str = "", data: Any = None) -> D
         if not ok:
             raise BookmarksError('Hydrus did not accept the "bookmarks" note.', status=502)
     return {"ok": True, "available": True, "saved": True, "note": NOTE_NAME, "data": merged}
+
+
+def annotations_markdown(state: Dict[str, Any], title: str = "") -> str:
+    """Readable Markdown export of bookmarks, reading notes and highlights."""
+    state = normalize_state(state)
+    lines = [f"# Reading notes{': ' + title if title else ''}", ""]
+    bookmarks = sorted(state["bookmarks"], key=lambda item: item.get("fraction", 0))
+    if bookmarks:
+        lines += ["## Bookmarks", ""]
+        for item in bookmarks:
+            where = f" ({round(item['fraction'] * 100)}%)" if "fraction" in item else ""
+            lines.append(f"- {item.get('label') or 'Bookmark'}{where}")
+        lines.append("")
+    annotations = sorted(state.get("annotations") or [], key=lambda item: item.get("fraction", 0))
+    highlights = [a for a in annotations if a["type"] == "highlight"]
+    notes = [a for a in annotations if a["type"] != "highlight"]
+    if highlights:
+        lines += ["## Highlights", ""]
+        for item in highlights:
+            where = f" ({round(item['fraction'] * 100)}%)" if "fraction" in item else ""
+            quote = (item.get("quote") or "").replace("\n", " ")
+            lines.append(f"- {item.get('label') or 'Highlight'}{where}: \u201c{quote}\u201d" if quote else f"- {item.get('label') or 'Highlight'}{where}")
+            if item.get("text"):
+                for part in item["text"].splitlines() or [""]:
+                    lines.append(f"  - Note: {part}")
+        lines.append("")
+    if notes:
+        lines += ["## Notes", ""]
+        for item in notes:
+            where = f" ({round(item['fraction'] * 100)}%)" if "fraction" in item else ""
+            lines.append(f"### {item.get('label') or 'Note'}{where}")
+            lines.append("")
+            if item.get("quote"):
+                lines.append(f"> {item['quote']}")
+                lines.append("")
+            lines.append(item.get("text") or "")
+            lines.append("")
+    if not (bookmarks or highlights or notes):
+        lines.append("No bookmarks, highlights or notes yet.")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def export_annotations(*, file_hash: str, instance: str = "", data: Any = None, title: str = "") -> Dict[str, Any]:
+    """Write bookmarks, reading notes and highlights as the Markdown note "reading notes"."""
+    file_hash = _clean_hash(file_hash)
+    backend = _hydrus_backend(instance)
+    if backend is None or not hasattr(backend, "get_note") or not hasattr(backend, "set_note"):
+        return {"ok": True, "available": False, "saved": False, "note": EXPORT_NOTE_NAME, "message": "Hydrus is not available, so nothing was exported."}
+    try:
+        notes = backend.get_note(file_hash) or {}
+    except Exception as exc:
+        return {"ok": True, "available": False, "saved": False, "note": EXPORT_NOTE_NAME, "message": f"Could not read Hydrus notes: {exc}"}
+    text = str(notes.get(NOTE_NAME) or "") if isinstance(notes, dict) else ""
+    stored = parse_note(text) or empty_state()
+    if isinstance(data, dict):
+        state = merge_states(stored, data, incoming_has_annotations=isinstance(data.get("annotations"), list))
+    else:
+        state = stored
+    body = annotations_markdown(state, title)
+    try:
+        ok = backend.set_note(file_hash, EXPORT_NOTE_NAME, body)
+    except Exception as exc:
+        raise BookmarksError(f"Could not save the Hydrus note: {exc}", status=502) from exc
+    if not ok:
+        raise BookmarksError('Hydrus did not accept the "reading notes" note.', status=502)
+    return {"ok": True, "available": True, "saved": True, "note": EXPORT_NOTE_NAME, "markdown": body, "message": 'Saved to the Hydrus note "reading notes".'}

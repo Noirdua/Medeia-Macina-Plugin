@@ -64,6 +64,20 @@ const formatContributor = contributor => Array.isArray(contributor)
     : formatOneContributor(contributor)
 
 let readerSettings = {}
+const READER_PREFS_KEY = 'medeia-reader-prefs'
+const readReaderPrefs = () => {
+    try {
+        const data = JSON.parse(localStorage.getItem(READER_PREFS_KEY) || '{}')
+        return data && typeof data === 'object' ? data : {}
+    } catch { return {} }
+}
+const saveReaderPref = (key, value) => {
+    try {
+        const data = readReaderPrefs()
+        data[key] = value
+        localStorage.setItem(READER_PREFS_KEY, JSON.stringify(data))
+    } catch {}
+}
 
 const applyReaderTheme = theme => {
     const chosen = ['light', 'dark', 'sepia'].includes(String(theme || '').toLowerCase())
@@ -94,6 +108,7 @@ class Reader {
         const scale = Math.max(70, Math.min(200, Math.round(Number(nextScale) || 100)))
         this.style.fontScale = scale
         readerSettings.font_scale = scale
+        saveReaderPref('font_scale', scale)
         const label = $('#font-size-label')
         if (label) label.textContent = `${scale}%`
         this.applyStyles()
@@ -306,6 +321,7 @@ class Reader {
                 onclick: value => {
                     this.style.spacing = parseFloat(value) || 1.4
                     readerSettings.line_spacing = value
+                    saveReaderPref('line_spacing', value)
                     this.applyStyles()
                 },
             },
@@ -321,6 +337,7 @@ class Reader {
                 ],
                 onclick: value => {
                     readerSettings.theme = value
+                    saveReaderPref('theme', value)
                     applyReaderTheme(value)
                 },
             },
@@ -335,6 +352,7 @@ class Reader {
                 onclick: value => {
                     this.view?.renderer.setAttribute('flow', value)
                     readerSettings.default_flow = value
+                    saveReaderPref('default_flow', value)
                 },
             },
         ])
@@ -383,6 +401,10 @@ class Reader {
         if (readerSettings.default_flow === 'scrolled') this.view.renderer.setAttribute('flow', 'scrolled')
         this.view.renderer.setStyles?.(getCSS(this.style))
         this.view.renderer.next()
+        this.view.addEventListener('draw-annotation', e => {
+            const { draw, annotation } = e.detail
+            if (annotation?.medeiaHighlight) draw(Overlayer.highlight, { color: annotation.color || '#f6d743' })
+        })
 
         $('#header-bar').style.visibility = 'visible'
         $('#nav-bar').style.visibility = 'visible'
@@ -515,7 +537,7 @@ class Reader {
             })
             this.view.addEventListener('show-annotation', e => {
                 const annotation = this.annotationsByValue.get(e.detail.value)
-                if (annotation.note) alert(annotation.note)
+                if (annotation?.note) alert(annotation.note)
             })
         }
     }
@@ -567,6 +589,9 @@ class Reader {
             } else {
                 indicator.textContent = percent
             }
+        }
+        if (indicator && indicator.textContent && !indicator.textContent.includes('%') && Number.isFinite(fraction)) {
+            indicator.textContent += ' · ' + percent
         }
         if (tocItem?.href) this.#tocView?.setCurrentHref?.(tocItem.href)
     }
@@ -750,6 +775,7 @@ if (src) {
         } catch {
             readerSettings = {}
         }
+        readerSettings = { ...(readerSettings || {}), ...readReaderPrefs() }
         const directFallbackUrl = () => {
             try {
                 const value = new URL(src, location.href).searchParams.get('url') || ''
@@ -830,6 +856,8 @@ import {
     addBookmark, bookmarkAt, bookIdentity, defaultLabel, emptyState, localStorageKey,
     mergeStates, normalizeState, nowIso, parseNote, removeBookmark, renameBookmark, setPosition,
 } from './foliate/bookmarks.js'
+import { ReaderNotes } from './foliate/reader-notes.js'
+import { ReaderClips } from './foliate/reader-clips.js'
 
 class BookmarkStore {
     constructor(identity) {
@@ -997,6 +1025,10 @@ class BookmarksUI {
         const chapter = String(last.tocItem?.label || '').trim()
         const percent = typeof last.fraction === 'number' ? Math.round(last.fraction * 100) + '%' : ''
         return { chapter, page, percent, fraction: last.fraction, snippet: bookmarkSnippet(last.range), isPdf }
+    }
+    labelFor(snippet = '') {
+        const info = this.describe()
+        return defaultLabel({ chapter: info.chapter, page: info.page, snippet, percent: info.percent })
     }
     placeText() {
         const info = this.describe()
@@ -1275,4 +1307,10 @@ const setupBookmarks = reader => {
     ui.init()
     reader.view?.addEventListener('relocate', () => ui.onRelocate())
     void ui.start()
+    const notes = new ReaderNotes(reader, ui)
+    reader.notes = notes
+    notes.init()
+    const clips = new ReaderClips(reader, ui, notes)
+    reader.clips = clips
+    clips.init()
 }
