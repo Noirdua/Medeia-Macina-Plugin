@@ -3,6 +3,7 @@
 
 import { addAnnotation, annotationsOf } from './bookmarks.js'
 import { captureClip } from './screen-clip.js'
+import { openClipDetails, rememberGuiUrl } from './gui-link.js'
 
 const $ = sel => document.querySelector(sel)
 const el = (tag, className, text) => {
@@ -36,6 +37,7 @@ export class ReaderClips {
     get view() { return this.reader.view }
 
     init() {
+        rememberGuiUrl(window)
         const controls = $('#bookmark-controls')
         if (!controls) return
         const button = el('button')
@@ -340,10 +342,7 @@ export class ReaderClips {
         const open = $('#clip-viewer-open')
         open.hidden = Boolean(clip.local) || !clip.hash
         open.onclick = () => {
-            const base = this.identity.origin || location.origin
-            const query = new URLSearchParams({ hash: clip.hash })
-            if (this.identity.instance) query.set('instance', this.identity.instance)
-            window.open(base + '/?details=' + encodeURIComponent(clip.hash) + (this.identity.instance ? '&instance=' + encodeURIComponent(this.identity.instance) : ''), '_blank', 'noopener')
+            openClipDetails(window, clip.hash, this.identity)
         }
         viewer.classList.add('show')
     }
