@@ -813,6 +813,7 @@ if (src) {
             await open(file)
         }
         if (readerTitle) document.title = readerTitle
+        if (globalThis.reader) setupBookmarks(globalThis.reader)
     })().catch(error => {
         console.error(error)
         dropTarget.style.visibility = 'visible'
@@ -820,4 +821,458 @@ if (src) {
     })
 } else {
     dropTarget.style.visibility = 'visible'
+}
+
+// ---- Bookmarks -------------------------------------------------------------
+// Bookmarks and the last-read position are stored in the Hydrus note
+// "bookmarks" (JSON) for Hydrus books, and in this browser otherwise.
+import {
+    addBookmark, bookmarkAt, bookIdentity, defaultLabel, emptyState, localStorageKey,
+    mergeStates, normalizeState, nowIso, parseNote, removeBookmark, renameBookmark, setPosition,
+} from './foliate/bookmarks.js'
+
+class BookmarkStore {
+    constructor(identity) {
+        this.identity = identity
+        this.state = emptyState()
+        this.remote = Boolean(identity.hash)
+        this.remoteOk = false
+        this.message = ''
+        this.saveTimer = null
+        this.saving = null
+        this.dirty = false
+        this.listeners = new Set()
+    }
+    get storageKey() { return localStorageKey(this.identity.key) }
+    onChange(fn) { this.listeners.add(fn) }
+    emit() { for (const fn of this.listeners) { try { fn(this) } catch (e) { console.error(e) } } }
+    readLocal() {
+        try {
+            const raw = localStorage.getItem(this.storageKey)
+            return raw ? parseNote(raw) : null
+        } catch { return null }
+    }
+    writeLocal() {
+        try { localStorage.setItem(this.storageKey, JSON.stringify(this.state)) } catch {}
+    }
+    endpoint(extra = '') {
+        const base = this.identity.origin || location.origin
+        return base + '/reader/bookmarks' + extra
+    }
+    headers(json = false) {
+        const headers = {}
+        if (this.identity.token) headers['X-Medeia-Token'] = this.identity.token
+        if (json) headers['Content-Type'] = 'application/json'
+        return headers
+    }
+    async load() {
+        const local = this.readLocal()
+        if (local) this.state = local
+        if (this.remote) {
+            try {
+                const query = new URLSearchParams({ hash: this.identity.hash })
+                if (this.identity.instance) query.set('instance', this.identity.instance)
+                const response = await fetch(this.endpoint('?' + query.toString()), { headers: this.headers(), cache: 'no-store' })
+                if (response.status === 404) throw new Error('This Medeia API cannot store bookmarks in Hydrus yet. Update the API and the foliate plugin.')
+                const data = await response.json().catch(() => ({}))
+                if (!response.ok || data?.ok === false) throw new Error(data?.error || ('Could not load bookmarks (' + response.status + ').'))
+                if (data.available) {
+                    this.remoteOk = true
+                    this.state = mergeStates(data.data, local || emptyState())
+                    this.message = 'Saved in the Hydrus note "bookmarks".'
+                } else {
+                    this.remote = false
+                    this.message = (data.message || 'Hydrus is not available.') + ' Bookmarks are kept in this browser.'
+                }
+            } catch (error) {
+                this.remoteOk = false
+                this.message = (error?.message || 'Could not reach Hydrus.') + ' Bookmarks are kept in this browser for now.'
+            }
+        } else {
+            this.message = 'This book is not a Hydrus file, so bookmarks are kept in this browser.'
+        }
+        this.writeLocal()
+        this.emit()
+        return this.state
+    }
+    update(next) {
+        this.state = normalizeState(next)
+        this.dirty = true
+        this.writeLocal()
+        this.emit()
+        this.scheduleSave()
+    }
+    scheduleSave(delay = 800) {
+        if (!this.remote) return
+        if (this.saveTimer) clearTimeout(this.saveTimer)
+        this.saveTimer = setTimeout(() => { this.saveTimer = null; void this.save() }, delay)
+    }
+    async save() {
+        if (!this.remote || !this.dirty) return
+        if (this.saving) { await this.saving; if (this.dirty) return this.save(); return }
+        this.dirty = false
+        const snapshot = this.state
+        this.saving = (async () => {
+            try {
+                const response = await fetch(this.endpoint(), {
+                    method: 'POST',
+                    headers: this.headers(true),
+                    body: JSON.stringify({ hash: this.identity.hash, instance: this.identity.instance, data: snapshot }),
+                    keepalive: true,
+                })
+                const data = await response.json().catch(() => ({}))
+                if (!response.ok || data?.ok === false) throw new Error(data?.error || ('Could not save bookmarks (' + response.status + ').'))
+                if (data.available) {
+                    this.remoteOk = true
+                    // Merge the server result with anything changed while saving.
+                    this.state = mergeStates(data.data, this.state)
+                    this.message = 'Saved in the Hydrus note "bookmarks".'
+                } else {
+                    this.remoteOk = false
+                    this.message = (data.message || 'Hydrus is not available.') + ' Bookmarks are kept in this browser.'
+                }
+                this.writeLocal()
+            } catch (error) {
+                this.remoteOk = false
+                this.dirty = true
+                this.message = (error?.message || 'Could not save to Hydrus.') + ' Bookmarks are kept in this browser and retried later.'
+                this.scheduleSave(15000)
+            } finally {
+                this.saving = null
+                this.emit()
+            }
+        })()
+        await this.saving
+        if (this.dirty && this.remoteOk) this.scheduleSave()
+    }
+    flush() {
+        if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null }
+        if (!this.remote || !this.dirty) return
+        try {
+            const query = new URLSearchParams({ hash: this.identity.hash })
+            if (this.identity.instance) query.set('instance', this.identity.instance)
+            const body = JSON.stringify({ hash: this.identity.hash, instance: this.identity.instance, data: this.state })
+            fetch(this.endpoint('?' + query.toString()), {
+                method: 'POST', headers: this.headers(true), body, keepalive: true,
+            }).catch(() => {})
+        } catch {}
+    }
+}
+
+const bookmarkSnippet = range => {
+    try {
+        if (!range) return ''
+        const doc = range.startContainer?.ownerDocument
+        if (!doc) return ''
+        const probe = range.cloneRange()
+        probe.collapse(true)
+        const end = doc.createRange()
+        end.selectNodeContents(doc.body || doc.documentElement)
+        probe.setEnd(end.endContainer, end.endOffset)
+        return String(probe.toString() || '').replace(/\s+/g, ' ').trim().slice(0, 160)
+    } catch { return '' }
+}
+
+class BookmarksUI {
+    constructor(reader, store) {
+        this.reader = reader
+        this.store = store
+        this.last = null
+        this.ready = false
+        this.userMoved = false
+        this.positionTimer = null
+        this.toastTimer = null
+    }
+    location() {
+        const last = this.reader.view?.lastLocation
+        return last?.cfi || ''
+    }
+    describe() {
+        const last = this.reader.view?.lastLocation || {}
+        const book = this.reader.view?.book
+        const isPdf = book?.format === 'pdf'
+        let page = ''
+        if (isPdf && last.section) page = 'Page ' + ((last.section.current ?? 0) + 1)
+        else if (last.pageItem?.label) page = 'Page ' + last.pageItem.label
+        const chapter = String(last.tocItem?.label || '').trim()
+        const percent = typeof last.fraction === 'number' ? Math.round(last.fraction * 100) + '%' : ''
+        return { chapter, page, percent, fraction: last.fraction, snippet: bookmarkSnippet(last.range), isPdf }
+    }
+    placeText() {
+        const info = this.describe()
+        return info.page || info.chapter || info.percent
+    }
+    init() {
+        const toggle = $('#bookmark-toggle')
+        const listButton = $('#bookmarks-button')
+        toggle?.addEventListener('click', () => this.toggleCurrent())
+        listButton?.addEventListener('click', () => this.togglePanel())
+        $('#bookmarks-close')?.addEventListener('click', () => this.closePanel())
+        $('#bookmarks-add')?.addEventListener('click', () => {
+            const existing = bookmarkAt(this.store.state, this.location())
+            if (existing) this.store.update(removeBookmark(this.store.state, existing.id))
+            else this.addCurrent(true)
+        })
+        $('#resume-toast-close')?.addEventListener('click', () => this.hideToast())
+        $('#resume-toast-start')?.addEventListener('click', () => {
+            this.hideToast()
+            this.reader.view?.goToFraction(0).catch(e => console.error(e))
+        })
+        document.addEventListener('pointerdown', event => {
+            const panel = $('#bookmarks-panel')
+            if (!panel?.classList.contains('show')) return
+            if (panel.contains(event.target) || listButton?.contains(event.target)) return
+            this.closePanel()
+        })
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape') this.closePanel()
+        })
+        this.store.onChange(() => this.render())
+        window.addEventListener('pagehide', () => { this.recordPosition(true); this.store.flush() })
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') { this.recordPosition(true); this.store.flush() }
+        })
+        this.render()
+    }
+    async start() {
+        await this.store.load()
+        this.ready = true
+        const position = this.store.state.position
+        if (position?.location && !this.userMoved && (position.fraction ?? 0) > 0.001) {
+            this.resumePending = true
+            try {
+                if (await this.resumeTo(position)) this.showToast()
+            } catch (error) {
+                console.error('Could not resume reading position', error)
+            } finally {
+                this.resumePending = false
+            }
+        }
+        this.render()
+    }
+    // Resolves once the book has rendered its first location.
+    waitForFirstRelocate(timeout = 8000) {
+        const view = this.reader.view
+        if (!view) return Promise.resolve()
+        if (view.lastLocation?.cfi) return Promise.resolve()
+        return new Promise(resolve => {
+            const done = () => { clearTimeout(timer); view.removeEventListener('relocate', done); resolve() }
+            const timer = setTimeout(done, timeout)
+            view.addEventListener('relocate', done)
+        })
+    }
+    async resumeTo(position) {
+        const view = this.reader.view
+        if (!view) return false
+        await this.waitForFirstRelocate()
+        this.resuming = true
+        try {
+            return await this.resumeAttempts(position)
+        } finally {
+            this.resuming = false
+        }
+    }
+    async resumeAttempts(position) {
+        const view = this.reader.view
+        const target = position.location
+        const fraction = typeof position.fraction === 'number' ? position.fraction : null
+        const before = view.lastLocation?.cfi || ''
+        const sleep = ms => new Promise(r => setTimeout(r, ms))
+        // The paginator ignores navigation while it is still settling after the
+        // first render, so retry until the location actually changes.
+        for (let attempt = 0; attempt < 12; attempt++) {
+            if (this.userMoved) return false
+            try {
+                if (attempt > 0 && attempt % 4 === 3 && fraction !== null && fraction > 0.001) {
+                    await view.goToFraction(fraction)
+                } else {
+                    await view.goTo(target)
+                }
+            } catch (error) {
+                console.warn('Could not resume reading position', error)
+            }
+            await sleep(250)
+            const now = view.lastLocation?.cfi || ''
+            if (now && now !== before) return true
+            // Already at the saved spot (for example the start of the book).
+            if (now && fraction !== null && Math.abs((view.lastLocation?.fraction ?? -1) - fraction) < 0.002 && attempt >= 2) return true
+            await sleep(250)
+        }
+        if (fraction !== null && fraction > 0.001) {
+            try {
+                await view.goToFraction(fraction)
+                await sleep(300)
+                const now = view.lastLocation?.cfi || ''
+                if (now && now !== before) return true
+            } catch (error) {
+                console.warn('Could not resume reading position', error)
+            }
+        }
+        return false
+    }
+    showToast() {
+        const toast = $('#resume-toast')
+        if (!toast) return
+        toast.classList.add('show')
+        if (this.toastTimer) clearTimeout(this.toastTimer)
+        this.toastTimer = setTimeout(() => this.hideToast(), 8000)
+    }
+    hideToast() {
+        $('#resume-toast')?.classList.remove('show')
+        if (this.toastTimer) { clearTimeout(this.toastTimer); this.toastTimer = null }
+    }
+    onRelocate() {
+        if (this.ready && !this.resuming) this.userMoved = true
+        this.renderToggle()
+        if (!this.ready) return
+        if (this.positionTimer) clearTimeout(this.positionTimer)
+        this.positionTimer = setTimeout(() => { this.positionTimer = null; this.recordPosition() }, 1500)
+    }
+    recordPosition(immediate = false) {
+        if (!this.ready || this.resuming || this.resumePending) return
+        const location = this.location()
+        if (!location) return
+        const previous = this.store.state.position
+        if (previous?.location === location) return
+        const info = this.describe()
+        const next = setPosition(this.store.state, {
+            location,
+            label: this.placeText(),
+            fraction: info.fraction,
+        })
+        if (immediate) {
+            this.store.state = next
+            this.store.dirty = true
+            this.store.writeLocal()
+            return
+        }
+        this.store.update(next)
+    }
+    toggleCurrent() {
+        const location = this.location()
+        if (!location) return
+        const existing = bookmarkAt(this.store.state, location)
+        if (existing) this.store.update(removeBookmark(this.store.state, existing.id))
+        else this.addCurrent(false)
+    }
+    addCurrent(askLabel) {
+        const location = this.location()
+        if (!location) return
+        const existing = bookmarkAt(this.store.state, location)
+        if (existing) {
+            if (askLabel) this.rename(existing)
+            return
+        }
+        const info = this.describe()
+        let label = defaultLabel(info)
+        if (askLabel) {
+            const answer = window.prompt('Bookmark label', label)
+            if (answer === null) return
+            if (answer.trim()) label = answer.trim()
+        }
+        this.store.update(addBookmark(this.store.state, {
+            location,
+            label,
+            page: info.isPdf && info.page ? Number(info.page.replace(/\D+/g, '')) || undefined : (info.page ? info.page.replace(/^Page\s+/, '') : undefined),
+            fraction: info.fraction,
+            kind: info.isPdf ? 'pdf' : 'epub',
+        }))
+    }
+    rename(item) {
+        const answer = window.prompt('Bookmark label', item.label || '')
+        if (answer === null) return
+        this.store.update(renameBookmark(this.store.state, item.id, answer.trim() || item.label))
+    }
+    togglePanel() {
+        const panel = $('#bookmarks-panel')
+        if (!panel) return
+        if (panel.classList.contains('show')) this.closePanel()
+        else {
+            panel.classList.add('show')
+            $('#bookmarks-button')?.setAttribute('aria-expanded', 'true')
+            this.reader.closeSideBar()
+            this.render()
+        }
+    }
+    closePanel() {
+        $('#bookmarks-panel')?.classList.remove('show')
+        $('#bookmarks-button')?.setAttribute('aria-expanded', 'false')
+    }
+    renderToggle() {
+        const toggle = $('#bookmark-toggle')
+        if (!toggle) return
+        const marked = Boolean(bookmarkAt(this.store.state, this.location()))
+        toggle.setAttribute('aria-pressed', marked ? 'true' : 'false')
+        const label = marked ? 'Remove bookmark at this page' : 'Bookmark this page'
+        toggle.setAttribute('aria-label', label)
+        toggle.title = label
+    }
+    render() {
+        this.renderToggle()
+        const list = $('#bookmarks-list')
+        if (!list) return
+        const state = this.store.state
+        const items = [...state.bookmarks].sort((a, b) => (a.fraction ?? 0) - (b.fraction ?? 0))
+        list.replaceChildren()
+        for (const item of items) {
+            const li = document.createElement('li')
+            const jump = document.createElement('button')
+            jump.type = 'button'
+            jump.className = 'bookmark-jump'
+            const label = document.createElement('span')
+            label.className = 'bookmark-label'
+            label.textContent = item.label || 'Bookmark'
+            const meta = document.createElement('span')
+            meta.className = 'bookmark-meta'
+            const parts = []
+            if (typeof item.fraction === 'number') parts.push(Math.round(item.fraction * 100) + '%')
+            if (item.created) {
+                const date = new Date(item.created)
+                if (!Number.isNaN(date.getTime())) parts.push(date.toLocaleDateString())
+            }
+            meta.textContent = parts.join(' · ')
+            jump.append(label, meta)
+            jump.addEventListener('click', () => {
+                this.closePanel()
+                this.reader.view?.goTo(item.location).catch(error => console.error(error))
+            })
+            const edit = document.createElement('button')
+            edit.type = 'button'
+            edit.className = 'bookmark-action'
+            edit.textContent = '✎'
+            edit.setAttribute('aria-label', 'Rename bookmark ' + (item.label || ''))
+            edit.title = 'Rename'
+            edit.addEventListener('click', () => this.rename(item))
+            const del = document.createElement('button')
+            del.type = 'button'
+            del.className = 'bookmark-action'
+            del.textContent = '🗑'
+            del.setAttribute('aria-label', 'Delete bookmark ' + (item.label || ''))
+            del.title = 'Delete'
+            del.addEventListener('click', () => {
+                if (window.confirm('Delete this bookmark?')) this.store.update(removeBookmark(this.store.state, item.id))
+            })
+            li.append(jump, edit, del)
+            list.append(li)
+        }
+        const empty = $('#bookmarks-empty')
+        if (empty) empty.style.display = items.length ? 'none' : 'block'
+        const add = $('#bookmarks-add')
+        if (add) {
+            const marked = Boolean(bookmarkAt(state, this.location()))
+            add.textContent = marked ? 'Remove bookmark at this page' : '+ Bookmark this page'
+        }
+        const status = $('#bookmarks-status')
+        if (status) status.textContent = this.store.message
+    }
+}
+
+const setupBookmarks = reader => {
+    const identity = bookIdentity(location.search, location.href)
+    const store = new BookmarkStore(identity)
+    const ui = new BookmarksUI(reader, store)
+    reader.bookmarks = ui
+    ui.init()
+    reader.view?.addEventListener('relocate', () => ui.onRelocate())
+    void ui.start()
 }

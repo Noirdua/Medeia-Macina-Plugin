@@ -14,7 +14,7 @@ from PluginCore.base import Plugin
 class FoliatePlugin(Plugin):
     PLUGIN_NAME = "foliate"
     PLUGIN_ALIASES = ("foliate-js", "ebook")
-    PLUGIN_VERSION = "0.2.0"
+    PLUGIN_VERSION = "0.3.0"
     PLUGIN_DESCRIPTION = "Open EPUB, MOBI/AZW3, FB2, CBZ, PDF, and DjVu books in the built-in foliate-js ebook reader."
     PLUGIN_AUTHOR = "Medeia"
     SUPPORTED_CMDLETS = frozenset()
@@ -23,6 +23,8 @@ class FoliatePlugin(Plugin):
         "GET /config": "http_config",
         "POST /djvu-text": "http_djvu_text",
         "POST /text-note": "http_text_note",
+        "GET /bookmarks": "http_bookmarks_get",
+        "POST /bookmarks": "http_bookmarks_save",
     }
     CONFIG_HELP = (
         "Foliate-js is bundled in the Medeia GUI. Click the book icon on a book file's detail card to open it in a reader tab.",
@@ -144,6 +146,44 @@ class FoliatePlugin(Plugin):
                 overwrite=bool(overwrite),
             )
         except TextNoteError as exc:
+            return exc.status, {"ok": False, "error": str(exc)}
+
+    def http_bookmarks_get(self, request: Dict[str, Any] | None = None) -> Any:
+        """Read the reader bookmarks stored in the Hydrus note "bookmarks"."""
+        from .bookmarks import BookmarksError, load_bookmarks
+
+        query = (request or {}).get("query") if isinstance(request, dict) else {}
+        if not isinstance(query, dict):
+            query = {}
+
+        def first(key: str) -> str:
+            value = query.get(key)
+            if isinstance(value, (list, tuple)):
+                value = value[0] if value else ""
+            return str(value or "")
+
+        try:
+            return 200, load_bookmarks(
+                file_hash=first("hash") or first("file_hash"),
+                instance=first("instance") or first("store"),
+            )
+        except BookmarksError as exc:
+            return exc.status, {"ok": False, "error": str(exc)}
+
+    def http_bookmarks_save(self, request: Dict[str, Any] | None = None) -> Any:
+        """Merge reader bookmarks into the Hydrus note "bookmarks" and save it."""
+        from .bookmarks import BookmarksError, save_bookmarks
+
+        body = (request or {}).get("body") if isinstance(request, dict) else {}
+        if not isinstance(body, dict):
+            body = {}
+        try:
+            return 200, save_bookmarks(
+                file_hash=str(body.get("hash") or body.get("file_hash") or ""),
+                instance=str(body.get("instance") or ""),
+                data=body.get("data"),
+            )
+        except BookmarksError as exc:
             return exc.status, {"ok": False, "error": str(exc)}
 
     def test_connection(
