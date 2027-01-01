@@ -14,7 +14,7 @@ from PluginCore.base import Plugin
 class FoliatePlugin(Plugin):
     PLUGIN_NAME = "foliate"
     PLUGIN_ALIASES = ("foliate-js", "ebook")
-    PLUGIN_VERSION = "0.3.0"
+    PLUGIN_VERSION = "0.4.0"
     PLUGIN_DESCRIPTION = "Open EPUB, MOBI/AZW3, FB2, CBZ, PDF, and DjVu books in the built-in foliate-js ebook reader."
     PLUGIN_AUTHOR = "Medeia"
     SUPPORTED_CMDLETS = frozenset()
@@ -25,6 +25,7 @@ class FoliatePlugin(Plugin):
         "POST /text-note": "http_text_note",
         "GET /bookmarks": "http_bookmarks_get",
         "POST /bookmarks": "http_bookmarks_save",
+        "POST /annotations/export": "http_annotations_export",
     }
     CONFIG_HELP = (
         "Foliate-js is bundled in the Medeia GUI. Click the book icon on a book file's detail card to open it in a reader tab.",
@@ -166,6 +167,23 @@ class FoliatePlugin(Plugin):
             return 200, load_bookmarks(
                 file_hash=first("hash") or first("file_hash"),
                 instance=first("instance") or first("store"),
+            )
+        except BookmarksError as exc:
+            return exc.status, {"ok": False, "error": str(exc)}
+
+    def http_annotations_export(self, request: Dict[str, Any] | None = None) -> Any:
+        """Write bookmarks, reading notes and highlights as the Markdown Hydrus note "reading notes"."""
+        from .bookmarks import BookmarksError, export_annotations
+
+        body = (request or {}).get("body") if isinstance(request, dict) else {}
+        if not isinstance(body, dict):
+            body = {}
+        try:
+            return 200, export_annotations(
+                file_hash=str(body.get("hash") or body.get("file_hash") or ""),
+                instance=str(body.get("instance") or ""),
+                data=body.get("data"),
+                title=str(body.get("title") or "")[:300],
             )
         except BookmarksError as exc:
             return exc.status, {"ok": False, "error": str(exc)}

@@ -1,11 +1,16 @@
 // Reader bookmarks: pure helpers for the bookmarks state stored in the Hydrus
 // note "bookmarks" (or in this browser when Hydrus is not available).
 //
-// State shape (version 1):
+// State shape (version 1, or version 2 when it has annotations):
 //   { version: 1, bookmarks: [{id, location, label, page?, fraction?, created, updated}],
-//     deleted: {id: isoTime}, position: {location, label, fraction?, updated} | null }
+//     deleted: {id: isoTime}, position: {location, label, fraction?, updated} | null,
+//     annotations?: [{id, type: 'note'|'highlight', location, label, text, quote?, color?,
+//                     fraction?, kind?, created, updated}] }
+// Deleted annotations use the same "deleted" tombstones as bookmarks.
 
 export const BOOKMARKS_VERSION = 1
+export const ANNOTATIONS_VERSION = 2
+export const ANNOTATION_TYPES = ['note', 'highlight', 'clip']
 export const NOTE_NAME = 'bookmarks'
 
 export const emptyState = () => ({ version: BOOKMARKS_VERSION, bookmarks: [], deleted: {}, position: null })
@@ -73,7 +78,73 @@ export function normalizeState(raw) {
         }
     }
     state.position = normalizePosition(raw.position)
+    if (Array.isArray(raw.annotations)) {
+        state.annotations = []
+        const seenAnn = new Set()
+        for (const entry of raw.annotations) {
+            const item = normalizeAnnotation(entry)
+            if (!item || seenAnn.has(item.id)) continue
+            seenAnn.add(item.id)
+            state.annotations.push(item)
+            if (state.annotations.length >= 2000) break
+        }
+    }
+    if (Array.isArray(state.annotations)) state.version = ANNOTATIONS_VERSION
     return state
+}
+
+export function normalizeAnnotation(raw) {
+    if (!raw || typeof raw !== 'object') return null
+    const id = text(raw.id, 80)
+    const location = text(raw.location, 4000)
+    if (!id || !location) return null
+    let type = text(raw.type, 20).toLowerCase()
+    if (!ANNOTATION_TYPES.includes(type)) type = 'note'
+    const item = {
+        id,
+        type,
+        location,
+        label: text(raw.label, 300),
+        text: String(raw.text ?? '').slice(0, 20000),
+        created: text(raw.created, 40),
+        updated: text(raw.updated, 40) || text(raw.created, 40),
+    }
+    const quote = String(raw.quote ?? '').trim().slice(0, 2000)
+    if (quote) item.quote = quote
+    const color = text(raw.color, 20)
+    if (color) item.color = color
+    const frac = fraction(raw.fraction)
+    if (frac !== undefined) item.fraction = frac
+    if (typeof raw.kind === 'string' && raw.kind.trim()) item.kind = raw.kind.trim().slice(0, 20)
+    const clip = text(raw.clip, 64).toLowerCase()
+    if (clip) item.clip = clip
+    const page = text(raw.page, 40)
+    if (page) item.page = page
+    return item
+}
+
+const hasAnnotations = raw => Boolean(raw && typeof raw === 'object' && Array.isArray(raw.annotations))
+
+// Annotations of a state, always an array.
+export const annotationsOf = state => Array.isArray(state?.annotations) ? state.annotations : []
+
+const byCreated = (x, y) => (timeKey(x.created) - timeKey(y.created)) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)
+
+function mergeAnnotations(left, right, leftHas, rightHas, deleted) {
+    if (!leftHas && !rightHas) return null
+    if (!rightHas) return [...annotationsOf(left)]
+    const items = new Map()
+    for (const entry of [...annotationsOf(left), ...annotationsOf(right)]) {
+        const current = items.get(entry.id)
+        if (!current || timeKey(entry.updated) >= timeKey(current.updated)) items.set(entry.id, entry)
+    }
+    const kept = []
+    for (const [id, entry] of items) {
+        if (id in deleted && timeKey(deleted[id]) >= timeKey(entry.updated)) continue
+        kept.push(entry)
+    }
+    kept.sort(byCreated)
+    return kept.slice(0, 2000)
 }
 
 // Parse a note body. Returns null when the note is not reader bookmark JSON.
@@ -87,8 +158,12 @@ export function parseNote(body) {
     return normalizeState(data)
 }
 
-// Merge two states: newest update wins per bookmark id and per tombstone.
+// Merge two states: newest update wins per bookmark/annotation id and per tombstone.
+// If the second state has no "annotations" key (an older reader), the first
+// state's annotations are kept.
 export function mergeStates(a, b) {
+    const aHas = hasAnnotations(a)
+    const bHas = hasAnnotations(b)
     const left = normalizeState(a)
     const right = normalizeState(b)
     const deleted = { ...left.deleted }
@@ -105,15 +180,95 @@ export function mergeStates(a, b) {
         if (id in deleted && timeKey(deleted[id]) >= timeKey(entry.updated)) continue
         kept.push(entry)
     }
-    kept.sort((x, y) => (timeKey(x.created) - timeKey(y.created)) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+    kept.sort(byCreated)
+    const annItems = new Map()
+    for (const entry of [...annotationsOf(left), ...annotationsOf(right)]) {
+        const current = annItems.get(entry.id)
+        if (!current || timeKey(entry.updated) >= timeKey(current.updated)) annItems.set(entry.id, entry)
+    }
     const tombs = {}
     for (const [id, when] of Object.entries(deleted)) {
         const entry = items.get(id)
-        if (!entry || timeKey(when) >= timeKey(entry.updated)) tombs[id] = when
+        const ann = annItems.get(id)
+        const bookmarkGone = !entry || timeKey(when) >= timeKey(entry.updated)
+        const annotationGone = !ann || timeKey(when) >= timeKey(ann.updated)
+        if (bookmarkGone && annotationGone) tombs[id] = when
     }
     let position = left.position
     if (right.position && (!position || timeKey(right.position.updated) >= timeKey(position.updated))) position = right.position
-    return { version: BOOKMARKS_VERSION, bookmarks: kept.slice(0, 2000), deleted: tombs, position }
+    const result = { version: BOOKMARKS_VERSION, bookmarks: kept.slice(0, 2000), deleted: tombs, position }
+    const annotations = mergeAnnotations(left, right, aHas, bHas, deleted)
+    if (annotations) {
+        result.version = ANNOTATIONS_VERSION
+        result.annotations = annotations
+    }
+    return result
+}
+
+const withAnnotations = state => {
+    const next = normalizeState(state)
+    if (!Array.isArray(next.annotations)) next.annotations = []
+    next.version = ANNOTATIONS_VERSION
+    return next
+}
+
+export function addAnnotation(state, fields, now = nowIso()) {
+    const next = withAnnotations(state)
+    const item = normalizeAnnotation({ ...fields, id: fields?.id || newId(), created: fields?.created || now, updated: now })
+    if (!item) return next
+    next.annotations.push(item)
+    delete next.deleted[item.id]
+    return next
+}
+
+export function updateAnnotation(state, id, changes, now = nowIso()) {
+    const next = withAnnotations(state)
+    next.annotations = next.annotations.map(item => item.id === id
+        ? (normalizeAnnotation({ ...item, ...changes, id, created: item.created, updated: now }) || item)
+        : item)
+    return next
+}
+
+export function removeAnnotation(state, id, now = nowIso()) {
+    const next = withAnnotations(state)
+    next.annotations = next.annotations.filter(item => item.id !== id)
+    next.deleted[id] = now
+    return next
+}
+
+// Markdown export, same layout as the server's "reading notes" note.
+export function annotationsMarkdown(state, title = '') {
+    const data = normalizeState(state)
+    const pct = item => typeof item.fraction === 'number' ? ' (' + Math.round(item.fraction * 100) + '%)' : ''
+    const lines = ['# Reading notes' + (title ? ': ' + title : ''), '']
+    const bookmarks = [...data.bookmarks].sort((x, y) => (x.fraction ?? 0) - (y.fraction ?? 0))
+    if (bookmarks.length) {
+        lines.push('## Bookmarks', '')
+        for (const item of bookmarks) lines.push('- ' + (item.label || 'Bookmark') + pct(item))
+        lines.push('')
+    }
+    const all = [...annotationsOf(data)].sort((x, y) => (x.fraction ?? 0) - (y.fraction ?? 0))
+    const highlights = all.filter(a => a.type === 'highlight')
+    const notes = all.filter(a => a.type !== 'highlight')
+    if (highlights.length) {
+        lines.push('## Highlights', '')
+        for (const item of highlights) {
+            const quote = (item.quote || '').replace(/\n/g, ' ')
+            lines.push('- ' + (item.label || 'Highlight') + pct(item) + (quote ? ': \u201c' + quote + '\u201d' : ''))
+            if (item.text) for (const part of item.text.split(/\r?\n/)) lines.push('  - Note: ' + part)
+        }
+        lines.push('')
+    }
+    if (notes.length) {
+        lines.push('## Notes', '')
+        for (const item of notes) {
+            lines.push('### ' + (item.label || 'Note') + pct(item), '')
+            if (item.quote) lines.push('> ' + item.quote, '')
+            lines.push(item.text || '', '')
+        }
+    }
+    if (!(bookmarks.length || highlights.length || notes.length)) lines.push('No bookmarks, highlights or notes yet.')
+    return lines.join('\n').replace(/\s+$/, '') + '\n'
 }
 
 export function newId() {
