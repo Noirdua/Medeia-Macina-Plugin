@@ -171,6 +171,41 @@ async function captureReflowable(doc, region) {
     return renderElement(doc, rect, dpr())
 }
 
+// Visible bounds of the book page(s), in viewport CSS pixels.
+export function clipPageBounds(view) {
+    const viewport = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }
+    const header = document.getElementById('header-bar')?.getBoundingClientRect()
+    const nav = document.getElementById('nav-bar')?.getBoundingClientRect()
+    if (header && header.height) viewport.top = Math.max(viewport.top, Math.min(window.innerHeight, header.bottom))
+    if (nav && nav.height) viewport.bottom = Math.min(viewport.bottom, nav.top)
+    if (viewport.bottom <= viewport.top) {
+        viewport.top = 0
+        viewport.bottom = window.innerHeight
+    }
+    const areas = []
+    for (const { doc } of view?.renderer?.getContents?.() || []) {
+        if (!doc) continue
+        const frame = doc.defaultView?.frameElement
+        if (!frame) continue
+        let canvas = doc.querySelector('#canvas canvas')
+        if (!canvas && view.renderer?.tagName?.toLowerCase() === 'foliate-fxl') canvas = doc.querySelector('img')
+        let area
+        if (canvas) {
+            const r = canvas.getBoundingClientRect()
+            const f = frame.getBoundingClientRect()
+            area = { left: r.left + f.left, top: r.top + f.top, right: r.right + f.left, bottom: r.bottom + f.top }
+        } else {
+            area = frame.getBoundingClientRect()
+        }
+        const visible = intersect(area, viewport)
+        if (visible) areas.push(visible)
+    }
+    if (!areas.length) return { ...viewport, width: viewport.right - viewport.left, height: viewport.bottom - viewport.top }
+    const left = Math.min(...areas.map(a => a.left)), top = Math.min(...areas.map(a => a.top))
+    const right = Math.max(...areas.map(a => a.right)), bottom = Math.max(...areas.map(a => a.bottom))
+    return { left, top, right, bottom, width: right - left, height: bottom - top }
+}
+
 export async function captureClip(view, region = null) {
     const contents = view?.renderer?.getContents?.() || []
     if (!contents.length) throw new Error('The book is still loading.')
