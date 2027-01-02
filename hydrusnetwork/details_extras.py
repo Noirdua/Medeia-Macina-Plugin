@@ -205,6 +205,43 @@ def _fetch_meta(client: Any, hashes: List[str], include_notes: bool) -> Dict[str
     return out
 
 
+
+def _enrich_note_ids(backend: Any, file_hash: str, notes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Fill missing clip hash/file ids in memory for display. The next save persists them."""
+    out = []
+    for note in notes:
+        name = str(note.get("name") or "").strip().lower()
+        content = str(note.get("content") or "")
+        try:
+            if name == "bookmarks":
+                try:
+                    from plugins.foliate.bookmarks import format_note, parse_note
+                    from plugins.foliate.clip_ids import backfill_state
+                    from plugins.foliate.delete_cleanup import prune_missing_clips
+                except ImportError:
+                    from foliate.bookmarks import format_note, parse_note
+                    from foliate.clip_ids import backfill_state
+                    from foliate.delete_cleanup import prune_missing_clips
+                state = parse_note(content)
+                if state is not None:
+                    backfill_state(backend, state)
+                    prune_missing_clips(backend, state)
+                    note = {**note, "content": format_note(state)}
+            elif name == "screen clip":
+                try:
+                    from plugins.foliate.clip_ids import backfill_clip_note
+                except ImportError:
+                    from foliate.clip_ids import backfill_clip_note
+                data = json.loads(content)
+                if isinstance(data, dict):
+                    backfill_clip_note(backend, data, file_hash)
+                    note = {**note, "content": json.dumps(data, ensure_ascii=False, indent=2) + "\n"}
+        except Exception:
+            pass
+        out.append(note)
+    return out
+
+
 def build_details_extras(backend: Any, file_hash: str, instance: str = "") -> Dict[str, Any]:
     file_hash = str(file_hash or "").strip().lower()
     if not _is_hash(file_hash):
@@ -227,6 +264,7 @@ def build_details_extras(backend: Any, file_hash: str, instance: str = "") -> Di
         meta = _fetch_meta(client, [file_hash], include_notes=True).get(file_hash) or {}
         current_meta = meta
         notes = _notes_from_meta(meta)
+        notes = _enrich_note_ids(backend, file_hash, notes)
     except Exception as exc:
         notes_error = str(exc)
 

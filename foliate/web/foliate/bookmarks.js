@@ -116,8 +116,14 @@ export function normalizeAnnotation(raw) {
     const frac = fraction(raw.fraction)
     if (frac !== undefined) item.fraction = frac
     if (typeof raw.kind === 'string' && raw.kind.trim()) item.kind = raw.kind.trim().slice(0, 20)
-    const clip = text(raw.clip, 64).toLowerCase()
+    const clip = text(raw.clip, 64).toLowerCase() || text(raw.hash, 64).toLowerCase()
     if (clip) item.clip = clip
+    if (type === 'clip' || clip) {
+        const clipHash = text(raw.hash, 64).toLowerCase() || clip
+        if (clipHash) item.hash = clipHash
+        const fileId = Number(raw.file_id)
+        if (Number.isInteger(fileId) && fileId > 0) item.file_id = fileId
+    }
     const page = text(raw.page, 40)
     if (page) item.page = page
     return item
@@ -127,6 +133,17 @@ const hasAnnotations = raw => Boolean(raw && typeof raw === 'object' && Array.is
 
 // Annotations of a state, always an array.
 export const annotationsOf = state => Array.isArray(state?.annotations) ? state.annotations : []
+
+function keepClipIds(winner, other) {
+    // A newer clip record from an older client may lack hash/file_id; keep the stored ones.
+    if (!other || winner?.type !== 'clip') return winner
+    const winHash = winner.clip || winner.hash
+    const otherHash = other.clip || other.hash
+    if (winHash && otherHash && winHash !== otherHash) return winner
+    const merged = { ...winner }
+    for (const key of ['clip', 'hash', 'file_id']) if (!merged[key] && other[key]) merged[key] = other[key]
+    return merged
+}
 
 const byCreated = (x, y) => (timeKey(x.created) - timeKey(y.created)) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)
 
@@ -184,7 +201,9 @@ export function mergeStates(a, b) {
     const annItems = new Map()
     for (const entry of [...annotationsOf(left), ...annotationsOf(right)]) {
         const current = annItems.get(entry.id)
-        if (!current || timeKey(entry.updated) >= timeKey(current.updated)) annItems.set(entry.id, entry)
+        if (!current) annItems.set(entry.id, entry)
+        else if (timeKey(entry.updated) >= timeKey(current.updated)) annItems.set(entry.id, keepClipIds(entry, current))
+        else annItems.set(entry.id, keepClipIds(current, entry))
     }
     const tombs = {}
     for (const [id, when] of Object.entries(deleted)) {

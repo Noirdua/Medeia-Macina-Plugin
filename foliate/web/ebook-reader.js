@@ -1069,6 +1069,19 @@ class BookmarksUI {
     async start() {
         await this.store.load()
         this.ready = true
+        const goto = new URLSearchParams(location.search).get('goto')
+        if (goto) {
+            this.resumePending = true
+            try {
+                await this.resumeTo({ location: goto })
+            } catch (error) {
+                console.error('Could not open the requested location', error)
+            } finally {
+                this.resumePending = false
+            }
+            this.render()
+            return
+        }
         const position = this.store.state.position
         if (position?.location && !this.userMoved && (position.fraction ?? 0) > 0.001) {
             this.resumePending = true

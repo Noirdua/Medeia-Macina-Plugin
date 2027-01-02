@@ -97,4 +97,4 @@ def test_bad_hash():
 def test_version_bumped():
     plugin = importlib.import_module("hydrusnetwork")
     versions = [getattr(obj, "PLUGIN_VERSION", None) for obj in vars(plugin).values() if isinstance(obj, type)]
-    assert "1.0.10" in versions
+    assert "1.1.0" in versions

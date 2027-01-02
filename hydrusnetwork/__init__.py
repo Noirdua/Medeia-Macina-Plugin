@@ -60,7 +60,7 @@ class HydrusNetwork(Plugin):
     PLUGIN_ALIASES = ("hydrus",)
     PLUGIN_DESCRIPTION = "Connects to HydrusNetwork API enabled servers."
     PLUGIN_AUTHOR = "medeia"
-    PLUGIN_VERSION = "1.0.10"
+    PLUGIN_VERSION = "1.1.0"
     URL = ("hydrus://",)
     EXPOSE_AS_FILE_PROVIDER = True
     MULTI_INSTANCE = True
@@ -901,8 +901,8 @@ class HydrusNetwork(Plugin):
                     out.append(normalized)
         return out
 
-    def delete_hash(self, file_hash: str, *, store_name: Optional[str] = None, reason: Optional[str] = None) -> bool:
-        return self.delete_hashes([file_hash], store_name=store_name, reason=reason)
+    def delete_hash(self, file_hash: str, *, store_name: Optional[str] = None, reason: Optional[str] = None, delete_clips: bool = False) -> bool:
+        return self.delete_hashes([file_hash], store_name=store_name, reason=reason, delete_clips=delete_clips)
 
     def delete_hashes(
         self,
@@ -910,6 +910,7 @@ class HydrusNetwork(Plugin):
         *,
         store_name: Optional[str] = None,
         reason: Optional[str] = None,
+        delete_clips: bool = False,
     ) -> bool:
         normalized: List[str] = []
         seen: set[str] = set()
@@ -923,6 +924,13 @@ class HydrusNetwork(Plugin):
         _, backend = self.resolve_backend(store_name)
         if backend is None:
             return False
+        # Remove note links (clip entries in a book's bookmarks note, and so on)
+        # before the files go away. A cleanup failure never blocks the delete.
+        try:
+            from foliate.delete_cleanup import cleanup_before_delete
+            cleanup_before_delete(normalized, store_name or "", delete_clips=bool(delete_clips), backend=backend)
+        except Exception:
+            pass
         bulk = getattr(backend, "delete_files_bulk", None)
         if callable(bulk):
             try:
