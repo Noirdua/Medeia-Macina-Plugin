@@ -1,3 +1,5 @@
+import { installPopoverPositioning } from './reader-popovers.js'
+
 export const OPTIONS = {
     page_layout: ['auto', 'single', 'spread'],
     cover_alone: ['on', 'off'],
@@ -129,6 +131,7 @@ export class ReaderControls {
         this.mobileMedia = window.matchMedia('(pointer: coarse)')
         this.narrowMedia = window.matchMedia('(max-width: 600px) and (any-pointer: coarse)')
         this.buildSettings()
+        this.popovers = installPopoverPositioning(reader)
         this.applyLayout(true)
 
         const view = this.view
