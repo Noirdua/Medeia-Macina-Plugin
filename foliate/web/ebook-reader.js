@@ -858,6 +858,7 @@ import {
 } from './foliate/bookmarks.js'
 import { ReaderNotes } from './foliate/reader-notes.js'
 import { ReaderClips } from './foliate/reader-clips.js'
+import { explicitTarget, openExplicitTarget, openedMessage, reached } from './foliate/reader-jump.js'
 
 class BookmarkStore {
     constructor(identity) {
@@ -1066,19 +1067,95 @@ class BookmarksUI {
         })
         this.render()
     }
+    watchExplicitInput() {
+        // Only real user input ends the hold on the saved reading position.
+        const mark = event => {
+            if (!event.isTrusted) return
+            const target = event.target
+            const type = event.type
+            if (type === 'keydown') {
+                const k = event.key
+                if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' ','h','l','Enter'].includes(k)) return
+                const el = target?.closest ? target : null
+                if (el?.closest?.('input:not(#progress-slider), textarea, select')) return
+            } else if (type === 'pointerdown' || type === 'touchstart' || type === 'click') {
+                // Wait to see whether this interaction actually navigates.
+                this.explicitInputAt = Date.now()
+                return
+            }
+            this.explicitInputAt = Date.now()
+            if (type === 'wheel' || type === 'touchmove' || type === 'keydown') {
+                if (this.initialOpening) this.userMoved = true
+                this.releaseExplicitHold()
+            }
+        }
+        const attach = doc => {
+            if (!doc || doc.__medeiaExplicitInput) return
+            doc.__medeiaExplicitInput = true
+            for (const type of ['pointerdown','touchstart','touchmove','wheel','keydown','click'])
+                doc.addEventListener(type, mark, { capture: true, passive: true })
+        }
+        this.attachInputDocs = () => {
+            for (const c of this.reader.view?.renderer?.getContents?.() || []) attach(c.doc)
+        }
+        attach(document)
+        this.reader.view?.addEventListener('load', e => attach(e.detail?.doc))
+        this.attachInputDocs()
+    }
+    releaseExplicitHold() {
+        if (!this.explicitHold) return
+        if (this.resumePending) this.cancelExplicit = true
+        this.explicitHold = false
+        this.explicitCandidate = null
+        this.userMoved = true
+    }
     async start() {
-        await this.store.load()
-        this.ready = true
-        const goto = new URLSearchParams(location.search).get('goto')
-        if (goto) {
+        const params = new URLSearchParams(location.search)
+        const hasExplicit = Boolean(params.get('goto')) || params.has('goto_page') || params.has('goto_fraction')
+        if (hasExplicit) {
+            this.explicitHold = true
             this.resumePending = true
+            this.watchExplicitInput()
+        }
+        else {
+            this.initialOpening = true
+            this.watchExplicitInput()
+        }
+        try {
+            await this.store.load()
+            await this.startNormal()
+        } finally {
+            this.initialOpening = false
+        }
+    }
+    async startNormal() {
+        this.ready = true
+        const target = explicitTarget(location.search, this.store.state)
+        if (target) {
+            this.resumePending = true
+            let candidate = null
             try {
-                await this.resumeTo({ location: goto })
+                this.resuming = true
+                candidate = await openExplicitTarget(this, target)
             } catch (error) {
                 console.error('Could not open the requested location', error)
             } finally {
+                this.resuming = false
                 this.resumePending = false
             }
+            this.explicitCandidate = candidate
+            const message = candidate ? openedMessage(this, target) : 'Could not open the saved location.'
+            this.showToast(message)
+            if (candidate) {
+                const view = this.reader.view
+                try {
+                    view?.animate?.([
+                        { boxShadow: 'inset 0 0 0 4px rgba(255, 196, 0, .9)' },
+                        { boxShadow: 'inset 0 0 0 4px rgba(255, 196, 0, 0)' },
+                    ], { duration: 1200 })
+                } catch {}
+            }
+            this.explicitDone = true
             this.render()
             return
         }
@@ -1155,9 +1232,13 @@ class BookmarksUI {
         }
         return false
     }
-    showToast() {
+    showToast(message = '') {
         const toast = $('#resume-toast')
         if (!toast) return
+        const text = $('#resume-toast-text')
+        if (text) text.textContent = message || 'Resumed where you left off.'
+        const start = $('#resume-toast-start')
+        if (start) start.hidden = Boolean(message)
         toast.classList.add('show')
         if (this.toastTimer) clearTimeout(this.toastTimer)
         this.toastTimer = setTimeout(() => this.hideToast(), 8000)
@@ -1167,14 +1248,36 @@ class BookmarksUI {
         if (this.toastTimer) { clearTimeout(this.toastTimer); this.toastTimer = null }
     }
     onRelocate() {
-        if (this.ready && !this.resuming) this.userMoved = true
+        this.attachInputDocs?.()
+        if (this.initialOpening) {
+            const recent = this.explicitInputAt && Date.now() - this.explicitInputAt < 3000
+            if (recent && !this.resuming) this.userMoved = true
+            this.renderToggle()
+            if (this.userMoved && this.ready && !this.resuming) {
+                if (this.positionTimer) clearTimeout(this.positionTimer)
+                this.positionTimer = setTimeout(() => { this.positionTimer = null; this.recordPosition() }, 1500)
+            }
+            return
+        }
+        if (this.explicitHold) {
+            // Ignore automatic relocations while showing a requested location.
+            // A relocation shortly after the user touched the reader is user navigation.
+            if (this.explicitDone && this.explicitInputAt && Date.now() - this.explicitInputAt < 3000
+                && (!this.explicitCandidate || !reached(this.reader.view, this.explicitCandidate))) {
+                this.releaseExplicitHold()
+            } else {
+                this.renderToggle()
+                return
+            }
+        } else if (this.ready && !this.resuming) this.userMoved = true
         this.renderToggle()
         if (!this.ready) return
         if (this.positionTimer) clearTimeout(this.positionTimer)
         this.positionTimer = setTimeout(() => { this.positionTimer = null; this.recordPosition() }, 1500)
     }
     recordPosition(immediate = false) {
-        if (!this.ready || this.resuming || this.resumePending) return
+        if (!this.ready || this.resuming || this.resumePending || this.explicitHold) return
+        if (this.initialOpening && !this.userMoved) return
         const location = this.location()
         if (!location) return
         const previous = this.store.state.position
