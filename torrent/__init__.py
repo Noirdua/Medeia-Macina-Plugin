@@ -566,7 +566,7 @@ class ApiBayScraper(Scraper):
 
 class Torrent(Plugin):
     PLUGIN_NAME = "torrent"
-    PLUGIN_VERSION = "1.1.0"
+    PLUGIN_VERSION = "1.1.1"
     PLUGIN_AUTHOR = "Medeia"
     PLUGIN_DESCRIPTION = "Torrent site search and BitTorrent download (The Pirate Bay, YTS, Nyaa, 1337x)."
     PLUGIN_REQUIRES = ("1337x",)
@@ -1300,3 +1300,39 @@ def _download_with_libtorrent(
             ses.pause()
         except Exception:
             pass
+
+
+_RESTART_AFTER_UPDATE = False
+
+
+def before_update() -> None:
+    """Save torrent jobs and sessions and stop aria2 before replacing plugin files."""
+    global _RESTART_AFTER_UPDATE
+    from . import engine as engine_mod
+
+    engine = engine_mod._ENGINE
+    if engine is None:
+        return
+    process = engine._process
+    thread = engine._thread
+    running = bool(
+        (process is not None and process.poll() is None)
+        or (thread is not None and thread.is_alive())
+    )
+    from PluginCore.plugin_update_lifecycle import stop_torrent_engine
+
+    stop_torrent_engine(engine_mod)
+    _RESTART_AFTER_UPDATE = _RESTART_AFTER_UPDATE or running
+    # Keep the restart state available if the in-memory module is reused.
+    engine_mod._RESTART_AFTER_UPDATE = _RESTART_AFTER_UPDATE
+
+
+def after_update() -> None:
+    global _RESTART_AFTER_UPDATE
+    from . import engine as engine_mod
+
+    restart = _RESTART_AFTER_UPDATE or bool(getattr(engine_mod, "_RESTART_AFTER_UPDATE", False))
+    _RESTART_AFTER_UPDATE = False
+    engine_mod._RESTART_AFTER_UPDATE = False
+    if restart:
+        engine_mod.get_engine()
