@@ -196,9 +196,21 @@ def normalize_annotation(raw: Any) -> Optional[Dict[str, Any]]:
     book_kind = _text(raw.get("kind"), 20)
     if book_kind:
         item["kind"] = book_kind
-    clip = _text(raw.get("clip"), 64).lower()
+    clip = _text(raw.get("clip"), 64).lower() or _text(raw.get("hash"), 64).lower()
     if clip:
         item["clip"] = clip
+    if kind == "clip" or clip:
+        clip_hash = _text(raw.get("hash"), 64).lower() or clip
+        if clip_hash:
+            item["hash"] = clip_hash
+        file_id = raw.get("file_id")
+        if not isinstance(file_id, bool):
+            try:
+                file_id = int(str(file_id).strip())
+            except (TypeError, ValueError):
+                file_id = 0
+            if file_id > 0:
+                item["file_id"] = file_id
     page = _text(raw.get("page"), 40)
     if page:
         item["page"] = page
@@ -245,6 +257,21 @@ def _merge_annotations(stored, incoming, stored_has: bool, incoming_has: bool):
     return kept[:MAX_ANNOTATIONS]
 
 
+def _keep_clip_ids(winner: Dict[str, Any], other: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A newer clip record from an older client may lack hash/file_id; keep the stored ones."""
+    if not isinstance(other, dict) or winner.get("type") != "clip":
+        return winner
+    win_hash = winner.get("clip") or winner.get("hash")
+    other_hash = other.get("clip") or other.get("hash")
+    if win_hash and other_hash and win_hash != other_hash:
+        return winner
+    merged = dict(winner)
+    for key in ("clip", "hash", "file_id"):
+        if not merged.get(key) and other.get(key):
+            merged[key] = other[key]
+    return merged
+
+
 def merge_states(
     stored: Dict[str, Any],
     incoming: Dict[str, Any],
@@ -280,8 +307,12 @@ def merge_states(
     annotation_items = {}
     for entry in list(stored.get("annotations") or []) + list(incoming.get("annotations") or []):
         current = annotation_items.get(entry["id"])
-        if current is None or _time_key(entry["updated"]) >= _time_key(current["updated"]):
+        if current is None:
             annotation_items[entry["id"]] = entry
+        elif _time_key(entry["updated"]) >= _time_key(current["updated"]):
+            annotation_items[entry["id"]] = _keep_clip_ids(entry, current)
+        else:
+            annotation_items[entry["id"]] = _keep_clip_ids(current, entry)
     # Drop tombstones that a newer re-add has superseded, keep the rest bounded.
     deleted = {
         ident: when
@@ -355,6 +386,18 @@ def load_bookmarks(*, file_hash: str, instance: str = "") -> Dict[str, Any]:
         return _unavailable(f"Could not read Hydrus notes: {exc}")
     text = str(notes.get(NOTE_NAME) or "") if isinstance(notes, dict) else ""
     state = parse_note(text)
+    if state is not None:
+        # Fill missing clip ids in memory only; the next save writes them.
+        try:
+            from .clip_ids import backfill_state
+            backfill_state(backend, state)
+        except Exception:
+            pass
+        try:
+            from .delete_cleanup import prune_missing_clips
+            prune_missing_clips(backend, state)
+        except Exception:
+            pass
     if state is None:
         return {
             "ok": True,
@@ -394,6 +437,19 @@ def save_bookmarks(*, file_hash: str, instance: str = "", data: Any = None) -> D
             "message": 'This file already has a "bookmarks" note that was not written by the reader, so it is left unchanged.',
         }
     merged = merge_states(stored, data, incoming_has_annotations=isinstance(data.get("annotations"), list))
+    if data.get("position_deleted") and merged.get("position") is not None:
+        if _time_key(data.get("position_deleted")) >= _time_key(merged["position"].get("updated")):
+            merged["position"] = None
+    try:
+        from .clip_ids import backfill_state
+        backfill_state(backend, merged)
+    except Exception:
+        pass
+    try:
+        from .delete_cleanup import prune_missing_clips
+        prune_missing_clips(backend, merged)
+    except Exception:
+        pass
     body = format_note(merged)
     if body.strip() != text.strip():
         try:

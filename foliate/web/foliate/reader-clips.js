@@ -176,7 +176,7 @@ export class ReaderClips {
                 })
                 const data = await response.json().catch(() => ({}))
                 if (response.ok && data?.ok !== false && data.available && data.hash) {
-                    const fields = { type: 'clip', location: place.location || 'start', label: place.label, clip: data.hash, kind: this.reader.isPdf ? 'pdf' : 'epub' }
+                    const fields = { type: 'clip', location: place.location || 'start', label: place.label, clip: data.hash, hash: data.hash, ...(Number.isInteger(Number(data.file_id)) && Number(data.file_id) > 0 ? { file_id: Number(data.file_id) } : {}), kind: this.reader.isPdf ? 'pdf' : 'epub' }
                     if (place.page) fields.page = place.page
                     if (typeof place.fraction === 'number') fields.fraction = place.fraction
                     if (region) fields.text = 'Region clip'
@@ -242,7 +242,7 @@ export class ReaderClips {
                 const base = this.identity.origin || location.origin
                 const query = new URLSearchParams({ hash: this.identity.hash })
                 if (this.identity.instance) query.set('instance', this.identity.instance)
-                const records = annotationsOf(this.store.state).filter(a => a.type === 'clip').map(a => ({ clip: a.clip, location: a.location, page: a.page, fraction: a.fraction, label: a.label, created: a.created }))
+                const records = annotationsOf(this.store.state).filter(a => a.type === 'clip').map(a => ({ clip: a.clip || a.hash, file_id: a.file_id, location: a.location, page: a.page, fraction: a.fraction, label: a.label, created: a.created }))
                 if (records.length) query.set('records', JSON.stringify(records))
                 const headers = {}
                 if (this.identity.token) headers['X-Medeia-Token'] = this.identity.token
@@ -254,9 +254,10 @@ export class ReaderClips {
         this.renderList()
     }
 
-    imageUrl(hash) {
+    imageUrl(hash, fileId) {
         const base = this.identity.origin || location.origin
-        const query = new URLSearchParams({ hash })
+        const query = new URLSearchParams({ hash: hash || '' })
+        if (fileId) query.set('file_id', String(fileId))
         if (this.identity.instance) query.set('instance', this.identity.instance)
         if (this.identity.token) query.set('token', this.identity.token)
         return base + '/reader/clip?' + query.toString()
@@ -275,14 +276,17 @@ export class ReaderClips {
         const merged = new Map()
         for (const clip of this.remoteClips || []) merged.set(clip.hash, { ...clip })
         for (const rec of records) {
-            if (!rec.clip) continue
-            merged.set(rec.clip, { ...(merged.get(rec.clip) || {}), hash: rec.clip, location: rec.location, page: rec.page, fraction: rec.fraction, label: rec.label, created: rec.created, text: rec.text })
+            const recHash = rec.clip || rec.hash
+            if (!recHash && !rec.file_id) continue
+            const key = recHash || ('id:' + rec.file_id)
+            const prev = merged.get(key) || {}
+            merged.set(key, { ...prev, hash: recHash || prev.hash || '', file_id: prev.file_id || rec.file_id, location: rec.location, page: rec.page, fraction: rec.fraction, label: rec.label, created: rec.created, text: rec.text })
         }
         const clips = [...merged.values()]
         const locals = this.localClips()
         if (!clips.length && !locals.length) section.append(el('div', 'rn-empty', this.remoteClips === null && this.identity.hash ? 'Loading…' : 'No screen clips yet. Tap the crop button to clip this page or a region.'))
         const grid = el('div', 'clip-grid')
-        for (const clip of clips) grid.append(this.thumb(this.imageUrl(clip.hash), clip, false))
+        for (const clip of clips) grid.append(this.thumb(this.imageUrl(clip.hash, clip.file_id), clip, false))
         for (const clip of locals) grid.append(this.thumb(clip.dataUrl, { ...clip, local: true }, true))
         if (grid.children.length) section.append(grid)
         const hydrus = body.querySelector('.rn-section:last-child')
@@ -322,9 +326,26 @@ export class ReaderClips {
             Promise.resolve(this.view.goTo(clip.location)).catch(() => {})
         }
         const open = $('#clip-viewer-open')
-        open.hidden = Boolean(clip.local) || !clip.hash
+        open.hidden = Boolean(clip.local) || !(clip.hash || clip.file_id)
         open.onclick = () => {
-            openClipDetails(window, clip.hash, this.identity)
+            if (clip.hash) openClipDetails(window, clip.hash, this.identity)
+        }
+        let ids = viewer.querySelector('#clip-viewer-ids')
+        if (!ids) {
+            ids = el('div', 'clip-viewer-ids')
+            ids.id = 'clip-viewer-ids'
+            viewer.querySelector('#clip-viewer-bar')?.after(ids)
+        }
+        ids.replaceChildren()
+        if (!clip.local && (clip.hash || clip.file_id)) {
+            const short = clip.hash ? clip.hash.slice(0, 12) + '…' : ''
+            ids.append(el('span', 'clip-ids-text', [short ? 'Hash ' + short : '', clip.file_id ? 'File id ' + clip.file_id : ''].filter(Boolean).join(' · ')))
+            if (clip.hash) {
+                const copy = el('button', 'clip-ids-copy', 'Copy hash')
+                copy.type = 'button'
+                copy.addEventListener('click', () => { navigator.clipboard?.writeText(clip.hash).catch(() => {}) })
+                ids.append(copy)
+            }
         }
         viewer.classList.add('show')
     }

@@ -129,6 +129,11 @@ def save_clip(*, file_hash: str, instance: str = "", png: Any = None, title: str
     if not _HASH_RE.match(clip_hash):
         raise ClipsError("Hydrus did not return a hash for the clip.", status=502)
 
+    from .clip_ids import clean_id, lookup_by_hashes
+    ids = lookup_by_hashes(backend, [clip_hash, book_hash])
+    clip_file_id = clean_id((result or {}).get("file_id")) or (ids.get(clip_hash) or {}).get("file_id")
+    book_file_id = (ids.get(book_hash) or {}).get("file_id")
+
     warnings: List[str] = []
     tags = clip_tags(book_hash, title_text, page_text, frac)
     try:
@@ -139,6 +144,7 @@ def save_clip(*, file_hash: str, instance: str = "", png: Any = None, title: str
         warnings.append(f"Could not tag the clip: {exc}")
 
     note = {
+        "hash": clip_hash,
         "source": book_hash,
         "title": title_text,
         "location": _clean(location, 4000),
@@ -148,6 +154,10 @@ def save_clip(*, file_hash: str, instance: str = "", png: Any = None, title: str
         "kind": _clean(kind, 20),
         "time": _now(),
     }
+    if clip_file_id:
+        note["file_id"] = clip_file_id
+    if book_file_id:
+        note["source_file_id"] = book_file_id
     try:
         if not backend.set_note(clip_hash, CLIP_NOTE_NAME, json.dumps(note, ensure_ascii=False, indent=2) + "\n"):
             warnings.append("Could not write the clip note.")
@@ -166,6 +176,8 @@ def save_clip(*, file_hash: str, instance: str = "", png: Any = None, title: str
         "ok": True,
         "available": True,
         "hash": clip_hash,
+        "file_id": clip_file_id,
+        "source_file_id": book_file_id,
         "status": (result or {}).get("status"),
         "tags": tags,
         "note": note,
@@ -212,10 +224,17 @@ def list_clips(*, file_hash: str, instance: str = "", records: Any = None) -> Di
         for rec in records:
             if not isinstance(rec, dict):
                 continue
-            h = str(rec.get("clip") or "").strip().lower()
+            from .clip_ids import clean_id, lookup_by_ids
+            h = str(rec.get("clip") or rec.get("hash") or "").strip().lower()
+            rec_id = clean_id(rec.get("file_id"))
+            if not _HASH_RE.match(h) and rec_id and available:
+                # The record lost its hash; recover it from the stored file id.
+                h = str((lookup_by_ids(backend, [rec_id]).get(rec_id) or {}).get("hash") or "")
             if not _HASH_RE.match(h):
                 continue
             entry = found.setdefault(h, {"hash": h, "source": "note"})
+            if rec_id and not entry.get("file_id"):
+                entry["file_id"] = rec_id
             for key in ("location", "page", "fraction", "label", "created"):
                 if rec.get(key) not in (None, ""):
                     entry[key] = rec.get(key)
@@ -226,6 +245,13 @@ def list_clips(*, file_hash: str, instance: str = "", records: Any = None) -> Di
                 for key in ("location", "page", "fraction", "time", "region", "kind"):
                     if entry.get(key) in (None, "") and info.get(key) not in (None, ""):
                         entry[key] = info.get(key)
+    if available:
+        from .clip_ids import lookup_by_hashes
+        missing = [h for h, entry in found.items() if not entry.get("file_id")]
+        ids = lookup_by_hashes(backend, missing) if missing else {}
+        for h, entry in found.items():
+            if not entry.get("file_id") and (ids.get(h) or {}).get("file_id"):
+                entry["file_id"] = ids[h]["file_id"]
     clips = sorted(found.values(), key=lambda c: (c.get("fraction") if isinstance(c.get("fraction"), (int, float)) else 2, str(c.get("time") or c.get("created") or "")))
     return {"ok": True, "available": available, "clips": clips, "message": message}
 
@@ -280,7 +306,28 @@ def _fetch_hydrus(client: Any, clip_hash: str, thumbnail: bool) -> bytes:
     return bytes(data)
 
 
-def clip_image(*, clip_hash: str, instance: str = "", thumbnail: bool = False) -> Dict[str, Any]:
+def clip_image(*, clip_hash: str = "", instance: str = "", thumbnail: bool = False, file_id: Any = None) -> Dict[str, Any]:
+    """Load a clip by hash; if that fails, find it by its Hydrus file id (and vice versa)."""
+    from .clip_ids import clean_hash, clean_id, lookup_by_ids
+    given = clean_hash(clip_hash)
+    fid = clean_id(file_id)
+    if not given and not fid:
+        raise ClipsError("Screen clips in Hydrus need a 64-character clip hash or a file id.")
+    if given:
+        try:
+            return _clip_image(clip_hash=given, instance=instance, thumbnail=thumbnail)
+        except ClipsError as exc:
+            if not fid or exc.status == 413:
+                raise
+            logger.warning("Clip %s failed to load (%s); trying file id %s", given, exc, fid)
+    backend = _backend(instance)
+    resolved = str((lookup_by_ids(backend, [fid]).get(fid) or {}).get("hash") or "") if fid else ""
+    if not resolved or resolved == given:
+        raise ClipsError("Clip not found in Hydrus.", status=404)
+    return _clip_image(clip_hash=resolved, instance=instance, thumbnail=thumbnail)
+
+
+def _clip_image(*, clip_hash: str, instance: str = "", thumbnail: bool = False) -> Dict[str, Any]:
     """Return clip image bytes from Hydrus without changing the original image.
 
     For a Hydrus on another machine, get_file returns a remote URL rather than a

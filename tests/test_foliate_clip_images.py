@@ -161,7 +161,7 @@ def test_connection_failure_is_502(hydrus, monkeypatch):
 def test_reader_builds_clip_urls_with_token_and_instance():
     web = ROOT / "foliate" / "web"
     js = (web / "foliate" / "reader-clips.js").read_text(encoding="utf-8")
-    body = js[js.rindex("imageUrl(hash)"):][:900]
+    body = js[js.rindex("imageUrl(hash"):][:900]
     assert "query.set('instance', this.identity.instance)" in body
     assert "query.set('token', this.identity.token)" in body
     assert "'/reader/clip?'" in body
