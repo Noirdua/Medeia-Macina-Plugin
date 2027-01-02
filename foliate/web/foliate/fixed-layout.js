@@ -49,6 +49,11 @@ export class FixedLayout extends HTMLElement {
     #pinch = null
     #pinchFrame = 0
     #suppressClick = false
+    #pageLayout = 'auto'
+    #coverAlone = true
+    #originalSpreads
+    #spreadsKey = ''
+    #layoutQueue = Promise.resolve()
     constructor() {
         super()
 
@@ -349,7 +354,9 @@ export class FixedLayout extends HTMLElement {
         const right = this.#center ?? this.#right ?? {}
         const target = side === 'left' ? left : right
         const { width, height } = this.getBoundingClientRect()
-        const portrait = this.spread !== 'both' && this.spread !== 'portrait'
+        const portrait = this.#pageLayout === 'single' ? true
+            : this.#pageLayout === 'spread' ? false
+            : this.spread !== 'both' && this.spread !== 'portrait'
             && height > width
         this.#portrait = portrait
         const blankWidth = left.width ?? right.width ?? 0
@@ -483,6 +490,58 @@ export class FixedLayout extends HTMLElement {
             }
             return arr
         }, [{}])
+        this.#originalSpreads = this.#spreads
+        this.#spreadsKey = 'original'
+    }
+    #spreadsFor(layout, coverAlone) {
+        const { book } = this
+        const none = book.rendition?.spread === 'none'
+        if (coverAlone && !(layout === 'spread' && none)) return [this.#originalSpreads, 'original']
+        const sections = book.sections
+        const spreads = []
+        let i = 0
+        if (coverAlone && sections.length) spreads.push({ center: sections[i++] })
+        for (; i < sections.length; i += 2) {
+            const first = sections[i]
+            const second = sections[i + 1]
+            if (!second) spreads.push({ center: first })
+            else spreads.push(this.rtl ? { right: first, left: second } : { left: first, right: second })
+        }
+        return [spreads.length ? spreads : [{}], coverAlone ? 'cover' : 'paired']
+    }
+    setPageLayout(layout, coverAlone = true) {
+        const run = async () => {
+            if (!this.book) return
+            if (layout === this.#pageLayout && coverAlone === this.#coverAlone) return
+            const current = this.#index >= 0 ? this.index : -1
+            const resetZoom = this.#zoom === 'fit-page' || this.#zoom === 'fit-width' || this.#zoom == null
+            this.#pageLayout = layout
+            this.#coverAlone = coverAlone
+            const [spreads, key] = this.#spreadsFor(layout, coverAlone)
+            const changed = key !== this.#spreadsKey
+            if (changed) {
+                this.#spreads = spreads
+                this.#spreadsKey = key
+            }
+            if (current < 0) return
+            const target = this.getSpreadOf(this.book.sections[current])
+            if (!target) return
+            if (changed) {
+                this.#index = -1
+                await this.goToSpread(target.index, target.side, 'layout')
+            } else {
+                this.#side = target.side
+                this.#render(target.side)
+                this.#reportLocation('layout')
+            }
+            if (resetZoom) this.scrollLeft = 0
+        }
+        const result = this.#layoutQueue.then(run)
+        this.#layoutQueue = result.catch(() => {})
+        return result
+    }
+    get isPannable() {
+        return this.scrollWidth > this.clientWidth + 2 || this.scrollHeight > this.clientHeight + 2
     }
     get index() {
         const spread = this.#spreads[this.#index]

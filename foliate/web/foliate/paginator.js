@@ -526,6 +526,13 @@ export class Paginator extends HTMLElement {
             display: grid;
             height: var(--_margin);
         }
+        #header > *, #footer > * {
+            transition: opacity .25s ease;
+        }
+        #top.reader-controls-hidden #header > *,
+        #top.reader-controls-hidden #footer > * {
+            opacity: 0;
+        }
         :is(#header, #footer) > * {
             display: flex;
             align-items: center;
@@ -728,7 +735,9 @@ export class Paginator extends HTMLElement {
             return { flow, margin, gap, columnWidth }
         }
 
-        const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
+        const pageLayout = this.getAttribute('page-layout')
+        const divisor = pageLayout === 'single' ? 1 : pageLayout === 'spread' ? 2
+            : Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
         const columnWidth = (size / divisor) - gap
         this.setAttribute('dir', rtl ? 'rtl' : 'ltr')
 
@@ -751,8 +760,65 @@ export class Paginator extends HTMLElement {
 
         return { height, width, margin, gap, columnWidth }
     }
+    #layoutAnchor = null
+    #findLayoutAnchor() {
+        const saved = this.#layoutAnchor
+        if (saved?.startContainer?.isConnected && saved.startContainer.ownerDocument === this.#view.document)
+            return saved
+        const range = this.#getVisibleRange() ?? this.#anchor
+        if (!range?.startContainer) return this.#anchor
+        const doc = this.#view.document
+        const frame = doc.defaultView?.frameElement
+        if (!frame) return range
+        const fr = frame.getBoundingClientRect()
+        const bounds = this.#container.getBoundingClientRect()
+        const probe = doc.createRange()
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+        let node
+        while ((node = walker.nextNode())) {
+            if (!node.nodeValue.trim()) continue
+            try { if (!range.intersectsNode(node)) continue } catch { continue }
+            const start = node === range.startContainer ? range.startOffset : 0
+            const end = node === range.endContainer ? Math.min(range.endOffset, node.length) : node.length
+            for (let i = start; i < end; i++) {
+                if (!node.nodeValue[i].trim()) continue
+                probe.setStart(node, i)
+                probe.setEnd(node, i + 1)
+                const rect = probe.getBoundingClientRect()
+                if (!rect.width && !rect.height) continue
+                const x = fr.left + rect.left + rect.width / 2
+                const y = fr.top + rect.top + rect.height / 2
+                if (x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) {
+                    const anchor = doc.createRange()
+                    anchor.setStart(node, i)
+                    anchor.setEnd(node, Math.min(i + 1, node.length))
+                    return anchor
+                }
+            }
+        }
+        return range
+    }
+    setPageLayout(layout) {
+        const anchor = this.#view ? this.#findLayoutAnchor() : this.#anchor
+        if (this.#view) this.#layoutAnchor = anchor
+        if (layout === 'single' || layout === 'spread') {
+            this.setAttribute('page-layout', layout)
+            this.#top.style.setProperty('--_max-column-count-spread', layout === 'single' ? '1' : '2')
+        } else {
+            this.removeAttribute('page-layout')
+            this.#top.style.removeProperty('--_max-column-count-spread')
+        }
+        if (this.#view) {
+            this.#anchor = anchor
+            this.render()
+        }
+    }
+    setControlsHidden(hidden) {
+        this.#top.classList.toggle('reader-controls-hidden', Boolean(hidden))
+    }
     render() {
         if (!this.#view) return
+        if (this.#layoutAnchor?.startContainer?.isConnected) this.#anchor = this.#layoutAnchor
         this.#view.render(this.#beforeRender({
             vertical: this.#vertical,
             rtl: this.#rtl,
@@ -829,6 +895,7 @@ export class Paginator extends HTMLElement {
         }
     }
     #onTouchMove(e) {
+        this.#layoutAnchor = null
         const state = this.#touchState
         if (state.pinched) return
         state.pinched = globalThis.visualViewport.scale > 1
@@ -950,6 +1017,7 @@ export class Paginator extends HTMLElement {
             this.start - size, this.end - size, this.#getRectMapper())
     }
     #afterScroll(reason) {
+        if (reason !== 'anchor') this.#layoutAnchor = null
         const range = this.#getVisibleRange()
         this.#lastVisibleRange = range
         // don't set new anchor if relocation was to scroll to anchor
@@ -1002,6 +1070,7 @@ export class Paginator extends HTMLElement {
         return index >= 0 && index <= this.sections.length - 1
     }
     async #goTo({ index, anchor, select}) {
+        this.#layoutAnchor = null
         if (index === this.#index) await this.#display({ index, anchor, select })
         else {
             const oldIndex = this.#index

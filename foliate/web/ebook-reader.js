@@ -2,6 +2,7 @@ import './foliate/view.js'
 import { createTOCView } from './foliate/ui/tree.js'
 import { createMenu } from './foliate/ui/menu.js'
 import { Overlayer } from './foliate/overlayer.js'
+import { ReaderControls } from './foliate/reader-controls.js'
 
 const getCSS = ({ spacing, justify, hyphenate, fontScale = 100 }) => `
     @namespace epub "http://www.idpf.org/2007/ops";
@@ -400,6 +401,10 @@ class Reader {
         })
         if (readerSettings.default_flow === 'scrolled') this.view.renderer.setAttribute('flow', 'scrolled')
         this.view.renderer.setStyles?.(getCSS(this.style))
+        this.controls = new ReaderControls(this, readerSettings, (key, value) => {
+            readerSettings[key] = value
+            saveReaderPref(key, value)
+        })
         this.view.renderer.next()
         this.view.addEventListener('draw-annotation', e => {
             const { draw, annotation } = e.detail
@@ -1249,6 +1254,10 @@ class BookmarksUI {
     }
     onRelocate() {
         this.attachInputDocs?.()
+        if (this.reader.controls?.suppressingLayout) {
+            this.renderToggle()
+            return
+        }
         if (this.initialOpening) {
             const recent = this.explicitInputAt && Date.now() - this.explicitInputAt < 3000
             if (recent && !this.resuming) this.userMoved = true

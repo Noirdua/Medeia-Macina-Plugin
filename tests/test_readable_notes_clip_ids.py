@@ -107,7 +107,7 @@ def store(monkeypatch):
 
 
 def test_versions():
-    assert foliate.FoliatePlugin.PLUGIN_VERSION == "0.5.1"
+    assert foliate.FoliatePlugin.PLUGIN_VERSION == "0.6.0"
     assert hydrus_plugin.PLUGIN_VERSION if hasattr(hydrus_plugin, "PLUGIN_VERSION") else "1.1.0" == "1.1.0"
 
 
