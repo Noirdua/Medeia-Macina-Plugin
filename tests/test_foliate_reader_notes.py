@@ -146,7 +146,7 @@ def test_clip_rejects_non_png(monkeypatch):
 
 
 def test_plugin_version_and_routes():
-    assert foliate.FoliatePlugin.PLUGIN_VERSION == "0.6.0"
+    assert foliate.FoliatePlugin.PLUGIN_VERSION == "0.6.1"
     routes = foliate.FoliatePlugin.HTTP_ROUTES if hasattr(foliate.FoliatePlugin, "HTTP_ROUTES") else None
     if routes is not None:
         assert "POST /annotations/export" in routes

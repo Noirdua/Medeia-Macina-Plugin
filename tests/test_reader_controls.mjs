@@ -156,3 +156,9 @@ test('reader integrates layout, persistence and safe areas', () => {
   assert.match(html, /env\(safe-area-inset-bottom/)
   assert.match(html, /body\.reader-controls-hidden \.toolbar/)
 })
+
+test("narrow reader settings give dropdowns a full grid column", () => {
+  const html = read("reader.html")
+  assert.match(html, /.reader-view-row { display: grid/)
+  assert.doesNotMatch(html, /.reader-view-row select {[^}]*width: 48%/)
+})

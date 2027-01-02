@@ -1059,10 +1059,6 @@ body.reader-controls-hidden .toolbar {
     color: CanvasText;
     font: inherit;
 }
-@media (max-width: 380px) {
-    .reader-view-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 6px; }
-    .reader-view-row select { width: 100%; max-width: none; font-size: 14px; }
-}
 @media (max-width: 600px) {
     #menu-button .menu {
         position: fixed;
@@ -1073,7 +1069,8 @@ body.reader-controls-hidden .toolbar {
         width: auto;
         max-width: calc(100vw - 12px);
     }
-    .reader-view-row select { font-size: 16px; flex-basis: 48%; width: 48%; }
+    .reader-view-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); gap: 8px; }
+    .reader-view-row select { width: 100%; max-width: none; font-size: 15px; }
     #side-bar {
         max-width: 100vw;
         padding-top: env(safe-area-inset-top, 0px);
@@ -1093,6 +1090,10 @@ body.reader-controls-hidden .toolbar {
 }
 @media (prefers-reduced-motion: reduce) {
     body.reader-autohide .toolbar, body.reader-controls-hidden .toolbar { transition: none; }
+}
+@media (max-width: 360px) {
+    .reader-view-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 6px; font-size: 14px; }
+    .reader-view-row select { font-size: 14px; padding-left: 4px; padding-right: 4px; }
 }
 </style>
 <input type="file" id="file-input" hidden>
